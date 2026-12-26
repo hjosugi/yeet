@@ -32,7 +32,7 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.7.7-alpha.1" date="2026-12-26" type="development">
+    <release version="0.7.7-alpha.2" date="2026-12-26" type="development">
       <description><p>Alpha build with a reviewed dependency update.</p></description>
     </release>
     <release version="0.7.6" date="2026-10-24">
