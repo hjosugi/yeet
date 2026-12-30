@@ -2,25 +2,34 @@
 
 [![CI](https://github.com/hjosugi/yeet/actions/workflows/ci.yml/badge.svg)](https://github.com/hjosugi/yeet/actions/workflows/ci.yml)
 
-Wayland と Windows 向けの、Yoink ライクな軽量ドラッグ＆ドロップ shelf です。
-
-どこかでファイルのドラッグを始めた時点で shelf が現れます。いったん shelf へ置いて
-移動先を開き、そこからもう一度ドラッグできます。受け入れられた drop だけを削除し、
-Esc や無効な場所への drop で item を失いません。ドラッグ開始を検出できない環境では、
-従来どおり画面端の細い strip にドラッグすると shelf が現れます。
+Yeet は Wayland と Windows で、ファイルやフォルダー、選択した文章を一時的に預かる棚です。
+棚に置いたらマウスから手を離して移動先を開き、そこへ改めてドラッグできます。
+途中で Esc を押したり、受け取れない場所にドロップしたりしても、項目は棚に残ります。
 
 ![2つのファイルを保持したYeetシェルフ](docs/screenshots/yeet-linux-dark.png)
 
-現在のreleaseは **v0.7.6** です。GNOMEでのWaylandネイティブdragでは、XWaylandから
-見えないpointerの動きではなくselectionからdragの終わりを読むようになり、dragが本当に
-終わるまでshelfを維持します。0.7.4のdrag開始時revealと、0.6.1向けに書かれたfix——
-Windowsの起動でconsole windowが点滅する問題と、tray常駐中のpolling——も含みます。
-application、Cargo packageとも名前は単にYeetで、native Rust/GTK 4の単一codebaseです。
-v0.6ではshelfを好きな位置へdragできるようにし、platform backendを仕組みごとに分割して
-GNOMEでも companion shell extension か XWayland のどちらかで最前面を維持できる
-ようにし、cross-platform installerの`yeetup`を追加しました。ただし、実装済みで
-あることと各compositor/Windows環境での確認済みは区別しています。実機確認状況は
-[compositor matrix](docs/compositors.md)を参照してください。
+**v0.7.7** では、Linux で棚からドラッグすると元の場所に原本を残してコピーします。
+移動したい場合は Shift を押しながらドラッグを始めます。ピン留めした項目を含む場合は
+常にコピーします。Wayland では Firefox で選択した文章も棚に置けるようになりました。
+
+誤って棚から外したときや、Files の確認画面でコピーを取り消したときは、5分以内に
+**Ctrl+Z** で棚に戻せます。棚が隠れた場合は `yeet --toggle` で開き直してください。
+復元できるのは起動中の棚の項目だけです。移動したファイルを棚に戻すには、
+先に移動先のアプリで移動を取り消し、棚で再度 **Ctrl+Z** を押します。
+
+GNOME で棚を画面端の最前面に保つには、アプリと併せて
+[GNOME Shell 拡張](docs/gnome.md#the-gnome-shell-extension)を更新してください。
+各環境での確認状況は[検証表](docs/compositors.md)に記載しています。
+
+### GNOME での動作確認
+
+1. Files を最大化し、`yeet --toggle` で棚を開きます。Files に戻っても棚が
+   画面端の手前に残ることを確認します。
+2. Firefox で日本語を選択し、画面端から棚へドラッグします。棚から入力欄へ
+   ドラッグして、選んだ文章が一度だけ入ることを確認します。
+3. 同じディスクにテスト用フォルダーを2つ用意し、棚から別の場所へドラッグします。
+   通常は元が残り、Shift を押して始めると Files で移動できます。
+   途中で Esc を押すと元も棚の項目も残ります。
 
 ## Quick start
 
@@ -83,10 +92,10 @@ Yeetが知るのは「dragが存在すること」だけです。中身はshelf�
 
 ## 常駐時の動作
 
-shelfが空のあいだ、Yeetは通知領域のiconと画面端の数pixelのstripだけになり、window
-も定期処理も持ちません。pollingは一切していません。tray、global shortcut、drop
-target、drag watchはいずれも待っているevent自身で起こされるため、待機中のYeetは
-timerによるwakeupを1回も発生させません。
+通知領域のアイコンやショートカット、ドロップ先はイベントを待ち受けます。空の棚を
+隠している間、定期的なポーリングは行いません。受け取り側が一時ファイルを開けるよう、
+棚から外した文章や画像の一時ファイルは5分後に一度だけ削除処理を行います。
+Yeet を終了すると復元期間が終わり、棚から外した一時ファイルも削除されます。
 
 stripに届いたdragの検知はstrip自身が担います。stripはfile、URI list、text、image
 を宣言した通常のdrop targetなので、それらを運んでいないdragはそもそも渡されず、
@@ -115,8 +124,9 @@ managerもGTKも通知しないため、位置は見に行くしか知る方法�
   壊れたitemとして黙って追加せず報告します。
 - accepted dropでのみ未pin itemを削除し、Esc、無効なdrop先、cancelでは保持します。
   pin itemを含むdragはcopyのみを提示し、moveで保存済みitemを壊しません。
-- text/image snippetは保存したMIME typeをdrag-out時にも提示し、file list fallbackも
-  同時に提供します。
+- 文章・URL・画像はドラッグや Ctrl+C で中身をほかのアプリに渡せます。Linux で
+  文章やリンクだけを複数選んでドラッグすると、棚の順に改行でつながります。
+  Files では1つのテキストファイルとして保存されます。通常のファイルは個別に渡します。
 - Linux StatusNotifierとWindows native notification-areaのtray menuから、表示、
   clipboard取込、clear、settings、終了を操作できます。
 - Windowsのtray iconはitem数をtooltipへ表示し、左clickでshelfを切り替えます。
@@ -171,9 +181,9 @@ AppImageはGTK 4のruntimeを同梱しているため、他に何もインスト
 どのディストリビューションでも動きます。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.6-linux-x86_64.AppImage
-chmod +x yeet-0.7.6-linux-x86_64.AppImage
-./yeet-0.7.6-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.7-linux-x86_64.AppImage
+chmod +x yeet-0.7.7-linux-x86_64.AppImage
+./yeet-0.7.7-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup（インストール・更新・削除）
@@ -182,9 +192,9 @@ chmod +x yeet-0.7.6-linux-x86_64.AppImage
 インストールして、書き込んだファイルを記録します。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.6-linux-x86_64
-chmod +x yeetup-0.7.6-linux-x86_64
-./yeetup-0.7.6-linux-x86_64 install      # sudo不要、~/.local へ
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.7-linux-x86_64
+chmod +x yeetup-0.7.7-linux-x86_64
+./yeetup-0.7.7-linux-x86_64 install      # sudo不要、~/.local へ
 ```
 
 以降は`yeetup update`で最新リリースへ更新、`yeetup status`で状態確認、
@@ -199,7 +209,7 @@ global shortcutは動作しません。
 現在のリリースアーカイブをダウンロードし、`/usr/local` へインストールします。
 
 ```sh
-version=0.7.6
+version=0.7.7
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"
@@ -265,9 +275,9 @@ cargo test
 ./target/release/yeet --hidden
 ```
 
-Linux では layer-shell を実行時に検出します。利用できない場合や GNOME では通常 window
-fallback になり、edge strip は表示されません。compositor の keybind に
-`yeet --toggle` を登録してください。
+Linux では layer-shell を実行時に検出します。GNOME では専用の Shell 拡張を優先し、
+使えなければ XWayland を利用します。どちらもない環境では画面端から呼び出せないため、
+デスクトップのショートカットに `yeet --toggle` を登録してください。
 
 Windows では shelf と edge strip の両方へ `HWND_TOPMOST` を適用し、shelf を
 再表示するたびに topmost を再設定します。global toggle の既定値は Ctrl+Alt+Y で、

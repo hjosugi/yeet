@@ -79,6 +79,18 @@ then repeat with two monitors whose scale factors differ.
 
 ⬜ untested ・ 🟨 partially verified ・ ✅ verified interactively
 
+For **v0.7.7**, a separate headless GNOME Shell 51.2 session on Fedora 45
+ran the extension and GTK clients on native Wayland with XWayland disabled.
+On a single 3200×1800 virtual monitor at 166⅔%, dragging a folder in Files
+to the edge revealed the shelf above the maximized window. Dropping it
+on the shelf and dragging it back out copied the folder, Shift allowed a
+move, and Esc left the original and the shelf item intact. A Firefox
+selection containing Japanese, accented text and an emoji matched the
+saved text byte for byte. The shelf kept its gap and keyboard focus
+stayed with the active window through changes to 125%, 200% and back.
+These virtual-display checks are separate from the physical monitor and
+mixed-DPI matrix above. See the [manual checks](gnome.md#quick-checks).
+
 GNOME 50.4 on Wayland (single 1920×1080 output at scale 1, Arch) was checked
 with the XWayland backend on 2026-08-17. Verified by inspecting the live X
 windows rather than by a screenshot: the edge strip is created per output as

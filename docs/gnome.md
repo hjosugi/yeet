@@ -29,16 +29,52 @@ stays a native Wayland client, so it renders sharply on fractionally scaled
 monitors — XWayland windows are upscaled by the compositor and look soft at,
 for example, 150%.
 
+Starting with v0.7.7, each [release](https://github.com/hjosugi/yeet/releases)
+includes a separate zip for GNOME Shell 45–51. Updating Yeet alone leaves
+an older extension in place. Install or replace it under your own account.
+
 ```sh
-mkdir -p ~/.local/share/gnome-shell/extensions
-cp -r packaging/gnome-shell-extension/yeet@hjosugi.github.io \
-  ~/.local/share/gnome-shell/extensions/
-gnome-extensions enable yeet@hjosugi.github.io
+version=0.7.7
+base="https://github.com/hjosugi/yeet/releases/download/v${version}"
+archive="yeet-${version}-linux-gnome.shell-extension.zip"
+curl -fLO "$base/$archive"
+curl -fLO "$base/SHA256SUMS-linux.txt"
+grep -F "  $archive" SHA256SUMS-linux.txt | sha256sum -c - &&
+  gnome-extensions install --force "$archive"
 ```
 
-Log out and back in, then restart Yeet. It detects the extension through
+Log out and back in so GNOME Shell loads the new files. Then enable the
+extension, check that its state is active and restart Yeet.
+
+```sh
+gnome-extensions enable yeet@hjosugi.github.io
+gnome-extensions info yeet@hjosugi.github.io
+```
+
+For a source checkout, copy
+`packaging/gnome-shell-extension/yeet@hjosugi.github.io` to
+`~/.local/share/gnome-shell/extensions/` instead of installing the zip.
+
+Yeet detects the extension through
 GSettings (`org.gnome.shell enabled-extensions`) and stays on Wayland instead of
 switching to XWayland.
+
+## Quick checks
+
+Use the updated app and extension together. Use disposable files on one
+filesystem and leave the test items unpinned.
+
+1. Maximize Files, open the shelf with `yeet --toggle` and click back in
+   Files. The shelf should stay above it at the chosen edge. Hide and
+   reopen it, then try again at your usual display scale.
+2. Select a line such as “明日の予定 – café 🍵” in Firefox on Wayland. Drag
+   it to the screen edge, then onto the shelf. Drag the new row into a
+   text box. The whole line should appear exactly once.
+3. Drag a test folder from the shelf into Files. The original should
+   remain, whether the source directory is open or closed. Try a fresh
+   folder with Shift held before you start dragging to allow a move.
+   Cancel another drag with Esc. Both the original and its shelf row
+   should remain.
 
 ## Global shortcut
 

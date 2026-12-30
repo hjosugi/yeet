@@ -2,28 +2,26 @@
 
 [![CI](https://github.com/hjosugi/yeet/actions/workflows/ci.yml/badge.svg)](https://github.com/hjosugi/yeet/actions/workflows/ci.yml)
 
-**A Yoink-style drag-and-drop shelf for Wayland and Windows.**
-
-Yeet gives you a temporary "shelf" for files while you drag them around.
-Drag files onto the shelf, navigate freely to the destination with your
-hands off the mouse button, then drag them back out. When the last item
-leaves the shelf, it disappears.
+Yeet holds files, folders and snippets while you switch windows on Wayland or
+Windows. Drop them onto the shelf, release the mouse, then open the destination
+and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-> Development status: **v0.7.6 is the current release**. It keeps the shelf up
-> for the whole of a Wayland-native drag on GNOME: the end of a compositor-owned
-> drag is read from its selection instead of from the pointer, which XWayland
-> cannot see. On top of that it carries 0.7.4's reveal-as-soon-as-a-drag-starts
-> and the fixes first written for 0.6.1: a Windows launch that flashed console
-> windows, and the polling Yeet did while it sat in the tray. The application
-> and Cargo package are named simply Yeet and use one native Rust/GTK 4
-> codebase. v0.6 added a shelf you can drag anywhere, one backend per mechanism
-> so GNOME is served by a companion shell extension or XWayland rather than by
-> nothing, and `yeetup`, a cross-platform installer. Real compositor and
-> interactive Windows verification remains tracked separately in the
-> [test matrix](docs/compositors.md); an implemented path is not presented as a
-> verified platform result.
+**v0.7.7** keeps the original in place when you drag out on Linux. Hold Shift
+as you start dragging to allow a move. A selection with any pinned item always
+copies. Firefox text selections now reach the shelf on Wayland.
+
+Removed something by mistake, or cancelled a conflict dialog in Files?
+Reopen the shelf with `yeet --toggle` if it hid, then press **Ctrl+Z** within
+five minutes. This restores shelf entries while Yeet is running. If an
+original has moved, undo the move in the destination app first, then try
+**Ctrl+Z** on the shelf again.
+
+On GNOME, [update the optional Shell extension](docs/gnome.md#the-gnome-shell-extension)
+as well as the app to keep the shelf above other windows at the screen edge.
+Try the [quick GNOME checks](docs/gnome.md#quick-checks) or see the
+[compositor test matrix](docs/compositors.md) for the scope of testing.
 
 ## Quick start
 
@@ -115,11 +113,10 @@ unless it is dropped on the shelf.
 
 ## Running in the background
 
-With an empty shelf, Yeet is a notification-area icon and a few-pixel strip at
-the screen edge — no window, and no recurring work. Nothing is polled: the
-tray, the global shortcut, the drop targets and the drag watch each wake the
-process through the event they are waiting for, so an idle Yeet performs no
-timer wakeups at all and reads no clocks.
+The tray, shortcuts and drop targets wait for events. An empty, hidden
+shelf has no polling loop. A removal schedules a one-time cleanup after
+five minutes so the receiving program can still open snippet files. Quitting
+Yeet ends the recovery period and cleans up the removed snippets.
 
 Drags that reach the strip are detected by the strip itself, which is an
 ordinary drop target declared for files, URI lists, text and images. A drag
@@ -157,7 +154,7 @@ last sample and stops the timer.
 | Global shortcut | XDG GlobalShortcuts portal, with `yeet --toggle` fallback | configurable, default Ctrl+Alt+Y via `RegisterHotKey` |
 | Drag in/out | `wl_data_device` (via GTK/GDK) | OLE (via GTK/GDK) |
 | Tray | StatusNotifier menu | native notification-area menu |
-| Fallback | regular window mode (GNOME) | — |
+| GNOME integration | Optional Shell extension or XWayland | — |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -169,8 +166,10 @@ last sample and stops the timer.
 - Drag one item or a Ctrl-selected group back out. Cancelled drags stay on the
   shelf; accepted drops remove only unpinned items. Drags containing a pinned
   item are copy-only, so a move cannot invalidate a saved shelf entry.
-- Text and image snippets retain their MIME type and offer both native snippet
-  bytes and a file-list fallback during drag-out.
+- Drag a snippet or press Ctrl+C to use its text, URL or image in another
+  app. On Linux, a group of text snippets or links is dragged as one
+  selection with a line break between items. Files can save this as a
+  single text document. Ordinary files still travel separately.
 - Atomic shelf persistence and single-instance argument forwarding.
 - `yeet FILE...`, `--toggle`, `--clear`, `--hidden` and `--help`.
 - Show while dragging: the shelf reveals itself as soon as a drag starts
@@ -241,9 +240,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.6-linux-x86_64.AppImage
-chmod +x yeet-0.7.6-linux-x86_64.AppImage
-./yeet-0.7.6-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.7-linux-x86_64.AppImage
+chmod +x yeet-0.7.7-linux-x86_64.AppImage
+./yeet-0.7.7-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -252,9 +251,9 @@ chmod +x yeet-0.7.6-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.6-linux-x86_64
-chmod +x yeetup-0.7.6-linux-x86_64
-./yeetup-0.7.6-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.7-linux-x86_64
+chmod +x yeetup-0.7.7-linux-x86_64
+./yeetup-0.7.7-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -269,7 +268,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.6
+version=0.7.7
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

@@ -13,9 +13,8 @@ Wayland and Windows.
   (sway, Hyprland, river, niri) and KWin, without X11/XWayland hacks.
 - **G4 — Windows-native.** The same UX on Windows 10/11, not a port
   afterthought: correct DPI, dark mode, tray, hotkey, Explorer drag semantics.
-- **G5 — Finder/Explorer-consistent drag semantics.** Dragging out behaves
-  like the platform file manager: default action decided by the drop target,
-  with modifier keys forcing copy/move.
+- **G5 — Predictable drag semantics.** Linux drags keep the original unless
+  the user explicitly allows a move. Windows retains Explorer's defaults.
 - **G6 — Lightweight.** Native toolkit, no bundled browser runtime, near-zero
   idle cost.
 
@@ -67,8 +66,13 @@ Why this stack:
 src/
   main.rs      GtkApplication lifecycle and forwarded CLI arguments
   model.rs     ShelfItem, persistence, dedupe and pin/removal rules
-  ui.rs        GTK shelf/strip widgets and GDK drag-and-drop controllers
-  platform.rs  layer-shell, Windows native window styles and fallback
+  ui.rs        GTK shelf and strip lifecycle, selection and settings
+  ui/rows.rs   item labels, thumbnails and context actions
+  ui/drag_source.rs   outgoing drag selection, actions and providers
+  ui/drop_target.rs   incoming data negotiation and import
+  ui/preview.rs       previews and temporary PDF rendering
+  ui/removal.rs       recoverable shelf removals and snippet cleanup
+  platform/    layer-shell, GNOME, X11 and native Windows integration
   settings.rs  persisted user preferences
 ```
 
@@ -81,9 +85,9 @@ set_shelf_monitor(window, monitor)
 ```
 
 Selection at startup: Wayland + layer-shell protocol available → `wayland`;
-Windows → `windows`; otherwise → `fallback`. GNOME is short-circuited to
-fallback because it intentionally omits the protocol; other Wayland desktops
-are checked against protocol availability at runtime.
+Windows → `windows`; otherwise → `fallback`. GNOME prefers the companion
+extension, then XWayland. Other Wayland desktops are checked for protocol
+availability at runtime.
 
 ## 4. Core UX specification
 
@@ -108,26 +112,46 @@ away by a drag ending.
 
 - An item is a **URL list entry**: local file/dir URL, or a *snippet*
   (text/image dropped from an app) materialized as a temp file.
-- Duplicates (same URL) are not added twice.
-- Item UI: thumbnail (images) or file-type icon, filename (elided middle),
-  hover controls: **✕ remove · 👁 preview · 🔒 pin** (pinned items survive
-  drag-out: dragging a pinned item copies it and keeps it on the shelf).
-- Footer: item count, ⚙ settings, 🗑 clear-all.
+- By default an existing path, web URL or identical text selection is
+  highlighted when added again.
+- Rows show an icon or thumbnail and a two-line name. Long names keep
+  their ends so that revision labels and extensions are still visible.
+  Matching file names also show the parent folder.
+- The footer shows the item count, selection size and shelf-wide controls.
+  The restore button appears while a removal is recoverable.
 
 ### Drag in
 
 - Accept `text/uri-list` (files from any file manager / browser downloads),
   plain text, and images. Multi-file drops create one item per file.
-- Drop feedback: highlight + insertion animation.
+- For a text-only Wayland offer with alternate UTF-8 spellings, request
+  each advertised format in turn and finish the drop once. Firefox can
+  return an empty stream for the first spelling. Leave file lists, images
+  and typed string offers to GTK when no fallback is needed.
 
 ### Drag out
 
 - Single item, multi-selection (Ctrl/Shift-click), or **stack mode**
-  (grab the stack header to drag *all* items as one `text/uri-list`).
-- Offered actions: `Copy | Move`; the drop target picks. Modifiers follow
-  platform conventions (Ctrl=copy on Windows/Linux file managers).
-- On a completed drop (action ≠ ignore), the item is removed from the shelf
-  unless pinned. When the count hits 0 → hide (G2).
+  (grab the stack header to drag all items together).
+- Linux offers `Copy` by default. Files can otherwise choose to move the
+  original based on what it has cached about the source directory. Starting
+  with Shift held offers `Copy | Move`, leaving the final choice to the target.
+  Windows offers both actions by default. A drag with any pinned item only
+  offers `Copy` on every platform.
+- A cancelled drag keeps all entries. A recipient can acknowledge a drop
+  before opening the files, or cancel a conflict dialog later. Detach
+  unpinned entries as one batch on acceptance. Keep their managed files
+  for five minutes, or until normal shutdown, so the recipient can read
+  them. Ctrl+Z restores entries at their original positions while those
+  paths exist. It never reverses file operations. Missing paths stay in
+  the same undo entry until expiry, so undoing a move in Files allows a retry.
+- A group containing only text snippets or web links offers one joined
+  text selection on Linux. Adding several file URIs to that offer makes
+  Firefox repeat the entire selection for every URI. File and mixed
+  groups still use the file list.
+- The same recovery window applies to removing rows and clearing unpinned
+  items. After a manual removal the empty shelf keeps keyboard focus for
+  five seconds to allow immediate undo. CLI clear still takes effect immediately.
 
 ## 5. Platform strategy
 
@@ -190,9 +214,9 @@ request marks the end. The type list in a granted answer is discarded unread.
 - **Global shortcut:** `org.freedesktop.portal.GlobalShortcuts` registers the
   toggle binding on Wayland. If the portal or backend is unavailable, a
   compositor keybinding invokes `yeet --toggle` over the single-instance IPC.
-- **GNOME fallback:** GNOME Shell rejects third-party layer-shell. Fallback
-  mode = no strip; summon via shortcut/CLI; shelf is a normal
-  always-on-top-requested window. Documented limitation.
+- **GNOME:** The [Shell extension](gnome.md) identifies new Wayland windows
+  when shown, raises the shelf and positions it beside the edge strip.
+  Without it Yeet uses XWayland where available.
 - **Clipboard capture:** on-demand through GDK, from the footer button (and a
   double hotkey press on Windows); Yeet does not watch clipboard history.
 - **HiDPI:** GTK/GDK negotiates output scaling; verify fractional scaling per

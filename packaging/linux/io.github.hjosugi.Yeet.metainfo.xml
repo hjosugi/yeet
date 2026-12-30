@@ -32,6 +32,14 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.7" date="2026-12-31">
+      <description>
+        <p>Linux drags copy by default. Hold Shift at the start to allow a move.
+        Firefox text selections now reach the shelf on Wayland. Update the
+        optional GNOME Shell extension to keep the shelf above other windows
+        at your chosen screen edge.</p>
+      </description>
+    </release>
     <release version="0.7.6" date="2026-10-24">
       <description><p>Reviewed dependency security updates and archive handling fixes.</p></description>
     </release>

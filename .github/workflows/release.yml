@@ -42,6 +42,12 @@ jobs:
         run: |
           cargo xtask package linux-tar
           cargo xtask package appimage
+      - name: Package the optional GNOME Shell extension
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python3 -m zipfile -c "dist/yeet-${version}-linux-gnome.shell-extension.zip" \
+            packaging/gnome-shell-extension/yeet@hjosugi.github.io/{metadata.json,extension.js}
       - name: Build the installer
         shell: bash
         run: |
