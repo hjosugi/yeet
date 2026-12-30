@@ -1,28 +1,32 @@
+mod drag_source;
+mod drop_target;
+mod preview;
+mod removal;
+mod rows;
+
 use crate::platform;
 use crate::services::{DesktopAction, DesktopServices};
 use directories::ProjectDirs;
+use drag_source::{add_drag_source, copy_snippets};
+use drop_target::{attach_drop_target, receive_drop};
 use gio::prelude::*;
 use glib::types::StaticType;
 use glib::value::ToValue;
 use gtk::gdk;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use yeet::drag::{DragCompletion, DragOffer, DropEffect};
 use yeet::i18n::{Language, set_language, tr};
-use yeet::model::{AddReport, ShelfItem, ShelfModel};
+use yeet::model::{AddReport, RemovedItems, ShelfModel};
 use yeet::settings::{
     HotkeyBinding, MAX_SHELF_OPACITY, MIN_SHELF_OPACITY, SHELF_WIDTH, ScreenEdge, Settings, Theme,
 };
-use yeet::uri::{is_file_uri, is_web_uri};
 
 thread_local! {
-    static THUMBNAIL_CACHE: RefCell<HashMap<PathBuf, gdk::Texture>> = RefCell::new(HashMap::new());
     /// Holds only the shelf background rule, so the configured opacity can be
     /// reapplied without rebuilding the rest of the stylesheet.
     static SHELF_BACKGROUND: gtk::CssProvider = gtk::CssProvider::new();
@@ -36,9 +40,14 @@ pub struct Ui {
     shelf: gtk::ApplicationWindow,
     list: gtk::ListBox,
     count: gtk::Label,
+    drag_all: gtk::Label,
+    refreshing: Cell<bool>,
     empty: gtk::Label,
     hide_button: gtk::Button,
     clear_button: gtk::Button,
+    undo_button: gtk::Button,
+    removals: RefCell<Vec<(Uuid, RemovedItems)>>,
+    pending_hide: Cell<Option<glib::SourceId>>,
     clipboard_button: gtk::Button,
     preferences_button: gtk::Button,
     revealer: gtk::Revealer,
@@ -128,15 +137,8 @@ impl Ui {
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.set_accessible_role(gtk::AccessibleRole::Banner);
-        header.update_property(&[
-            gtk::accessible::Property::Label("Drag all shelf items"),
-            gtk::accessible::Property::Description(
-                "Drag this header to move the complete stack as one group.",
-            ),
-        ]);
-        // A dedicated grip, because the header itself is the drag source for
-        // the whole stack: without a separate target there would be no way to
-        // tell "move the shelf" from "drag every item out of it".
+        header.update_property(&[gtk::accessible::Property::Label(tr("drag_all"))]);
+        // Keep the move grip separate from the stack drag target.
         let grip = gtk::Image::from_icon_name("list-drag-handle-symbolic");
         grip.set_pixel_size(12);
         grip.add_css_class("dim-label");
@@ -149,7 +151,7 @@ impl Ui {
         move_handle.update_property(&[gtk::accessible::Property::Label(tr("move_shelf"))]);
 
         let count = gtk::Label::new(Some("0"));
-        count.add_css_class("dim-label");
+
         count.set_hexpand(true);
         count.set_halign(gtk::Align::Start);
         count.set_accessible_role(gtk::AccessibleRole::Status);
@@ -158,13 +160,20 @@ impl Ui {
         hide.add_css_class("flat");
         hide.set_tooltip_text(Some(tr("hide_shelf")));
         set_button_accessibility(&hide, tr("hide_shelf"), "Escape");
-        // The header is only the move handle; every action button lives in the
-        // footer so the shelf has a single row of icons.
         header.append(&move_handle);
+        let drag_all = gtk::Label::new(Some(tr("drag_all")));
+        drag_all.set_hexpand(true);
+        drag_all.add_css_class("stack-handle");
+        drag_all.set_halign(gtk::Align::Fill);
+        drag_all.set_cursor_from_name(Some("grab"));
+        header.append(&drag_all);
         outer.append(&header);
 
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Multiple);
+        // In single-click activation mode GtkListBox adds each activated
+        // row to the selection, even without Ctrl.
+        list.set_activate_on_single_click(false);
         list.set_focusable(true);
         list.set_accessible_role(gtk::AccessibleRole::ListBox);
         list.update_property(&[
@@ -175,6 +184,10 @@ impl Ui {
         ]);
         list.add_css_class("boxed-list");
         let empty = gtk::Label::new(Some(tr("drop_here")));
+        empty.set_wrap(true);
+        empty.set_max_width_chars(24);
+        empty.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        empty.set_justify(gtk::Justification::Center);
         empty.update_property(&[gtk::accessible::Property::Label(tr("empty_help"))]);
         empty.set_margin_top(24);
         empty.set_margin_bottom(24);
@@ -184,9 +197,11 @@ impl Ui {
             .vexpand(true)
             .child(&list)
             .build();
+        list.set_adjustment(Some(&scroll.vadjustment()));
         outer.append(&scroll);
 
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        footer.add_css_class("shelf-footer");
         footer.set_accessible_role(gtk::AccessibleRole::Toolbar);
         footer.update_property(&[gtk::accessible::Property::Label(tr("shelf_actions"))]);
         let clear = gtk::Button::from_icon_name("edit-clear-all-symbolic");
@@ -202,12 +217,18 @@ impl Ui {
         preferences.add_css_class("flat");
         preferences.set_tooltip_text(Some(tr("settings")));
         set_button_accessibility(&preferences, tr("settings"), "");
+        let undo = gtk::Button::from_icon_name("edit-undo-symbolic");
+        undo.add_css_class("flat");
+        undo.set_visible(false);
+        undo.set_tooltip_text(Some(tr("restore_items")));
+        set_button_accessibility(&undo, tr("restore_items"), "Ctrl+Z");
         footer.append(&count);
+        footer.append(&undo);
         footer.append(&hide);
         footer.append(&clipboard);
         footer.append(&preferences);
         footer.append(&clear);
-        for button in [&hide, &clipboard, &preferences, &clear] {
+        for button in [&undo, &hide, &clipboard, &preferences, &clear] {
             button.add_css_class("touch-target");
         }
         outer.append(&footer);
@@ -243,9 +264,14 @@ impl Ui {
             shelf,
             list,
             count,
+            drag_all,
+            refreshing: Cell::new(false),
             empty: empty.clone(),
             hide_button: hide.clone(),
             clear_button: clear.clone(),
+            undo_button: undo.clone(),
+            removals: RefCell::default(),
+            pending_hide: Cell::new(None),
             clipboard_button: clipboard.clone(),
             preferences_button: preferences.clone(),
             revealer,
@@ -268,6 +294,14 @@ impl Ui {
         {
             let ui = ui.clone();
             hide.connect_clicked(move |_| ui.hide());
+        }
+        {
+            let ui = ui.clone();
+            undo.connect_clicked(move |_| ui.restore_last());
+        }
+        {
+            let ui = ui.clone();
+            app.connect_shutdown(move |_| ui.discard_removals());
         }
         {
             let ui = ui.clone();
@@ -294,19 +328,13 @@ impl Ui {
         {
             let ui = ui.clone();
             let list = ui.list.clone();
-            list.connect_selected_rows_changed(move |list| {
-                let model = ui.model.borrow();
-                let mut selected = ui.selected.borrow_mut();
-                selected.clear();
-                for row in list.selected_rows() {
-                    if let Some(item) = model.items().get(row.index() as usize) {
-                        selected.insert(item.id);
-                    }
+            list.connect_selected_rows_changed(move |_| {
+                if !ui.refreshing.get() {
+                    ui.sync_selection();
                 }
-                update_selection_accessibility(list);
             });
         }
-        add_drag_source(&header, &ui, None);
+        add_drag_source(&ui.drag_all, &ui, None);
         // Capture phase, because `GtkWindowHandle` claims the press to start
         // the window move and a bubbling gesture would never see it.
         {
@@ -489,9 +517,7 @@ impl Ui {
         hidden: bool,
     ) {
         if clear {
-            if let Err(error) = self.model.borrow_mut().clear_unpinned() {
-                eprintln!("yeet: {error:#}");
-            }
+            self.detach(|item| !item.pinned);
             self.selected.borrow_mut().clear();
         }
         let deduplicate_items = self.settings.borrow().deduplicate_items;
@@ -500,7 +526,10 @@ impl Ui {
             .borrow_mut()
             .add_paths_report_with_deduplication(arguments.iter().cloned(), deduplicate_items)
         {
-            Ok(report) => report.added > 0,
+            Ok(report) => {
+                self.select_report(&report);
+                report.added > 0
+            }
             Err(error) => {
                 eprintln!("yeet: {error:#}");
                 false
@@ -667,8 +696,30 @@ impl Ui {
         });
     }
 
+    fn sync_selection(&self) {
+        let model = self.model.borrow();
+        let mut selected = self.selected.borrow_mut();
+        selected.clear();
+        selected.extend(
+            self.list
+                .selected_rows()
+                .iter()
+                .filter_map(|row| model.items().get(row.index() as usize).map(|item| item.id)),
+        );
+        let total = model.items().len();
+        self.count.set_text(&if selected.len() > 1 {
+            format!("{}/{total}", selected.len())
+        } else {
+            total.to_string()
+        });
+        update_selection_accessibility(&self.list);
+    }
+
     fn refresh(self: &Rc<Self>) {
-        let focused_id = self.focused_id();
+        // Ignore partial selections while replacing the list. Row indices
+        // refer to the old model until the rebuild is complete.
+        self.refreshing.set(true);
+        let selected_snapshot = self.selected.borrow().clone();
         // Remove only the rows, not the placeholder widget `set_placeholder`
         // installed: iterating every child would delete it on the first
         // refresh and leave the empty shelf blank.
@@ -679,9 +730,22 @@ impl Ui {
                 self.list.remove(&widget);
             }
         }
-        let items = self.model.borrow().items().to_vec();
-        let selected_snapshot = self.selected.borrow().clone();
-        self.count.set_text(&items.len().to_string());
+        let model = self.model.borrow();
+        let items = model.items();
+        let removable = items.iter().filter(|item| !item.pinned).count();
+        self.clear_button.set_sensitive(removable > 0);
+        let clear_label = format!("{} ({removable})", tr("clear_unpinned"));
+        self.clear_button.set_tooltip_text(Some(&clear_label));
+        set_button_accessibility(&self.clear_button, &clear_label, "");
+        self.drag_all.set_visible(items.len() > 1);
+        self.drag_all
+            .set_tooltip_text(Some(tr(if items.iter().any(|item| item.pinned) {
+                "drag_pinned"
+            } else if cfg!(target_os = "linux") {
+                "drag_copy"
+            } else {
+                "drag_all"
+            })));
         if let Some(services) = self.desktop_services.borrow().as_ref() {
             services.update_count(items.len());
         }
@@ -692,145 +756,39 @@ impl Ui {
         );
         self.count
             .update_property(&[gtk::accessible::Property::Label(&count_description)]);
-        let item_count = items.len();
-        for (index, item) in items.into_iter().enumerate() {
-            let row = gtk::ListBoxRow::new();
-            row.add_css_class("shelf-row");
-            row.set_focusable(true);
-            row.set_activatable(true);
-            row.set_accessible_role(gtk::AccessibleRole::Option);
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            content.set_margin_top(3);
-            content.set_margin_bottom(3);
-            content.set_margin_start(6);
-            content.set_margin_end(4);
-
-            let icon = item_icon(&item.path);
-            let name = gtk::Label::new(Some(&item.display_name()));
-            name.set_hexpand(true);
-            // `halign: Start` would shrink the label to its natural width and
-            // strand the space `hexpand` won, so the name is filled to the row
-            // and left-aligned inside itself instead.
-            name.set_halign(gtk::Align::Fill);
-            name.set_xalign(0.0);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            // Caps only the *requested* width, so a long name never widens the
-            // shelf while still expanding into whatever the row has spare.
-            name.set_max_width_chars(12);
-            name.set_tooltip_text(Some(&item.path.to_string_lossy()));
-            let pin = gtk::Button::from_icon_name(if item.pinned {
-                "view-pin-symbolic"
-            } else {
-                "window-pin-symbolic"
-            });
-            pin.add_css_class("flat");
-            pin.set_tooltip_text(Some(if item.pinned {
-                tr("unpin_item")
-            } else {
-                tr("pin_item")
-            }));
-            set_button_accessibility(
-                &pin,
-                if item.pinned {
-                    tr("unpin_item")
-                } else {
-                    tr("pin_item")
-                },
-                "",
-            );
-            let preview = gtk::Button::from_icon_name("document-open-symbolic");
-            preview.add_css_class("flat");
-            preview.set_tooltip_text(Some(tr("preview_item")));
-            set_button_accessibility(&preview, tr("preview_item"), "Space or Enter");
-            let remove = gtk::Button::from_icon_name("window-close-symbolic");
-            remove.add_css_class("flat");
-            remove.set_tooltip_text(Some(tr("remove_item")));
-            set_button_accessibility(&remove, tr("remove_item"), "Delete");
-            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-            actions.add_css_class("row-actions");
-            actions.set_accessible_role(gtk::AccessibleRole::Group);
-            actions.update_property(&[gtk::accessible::Property::Label(tr("item_actions"))]);
-            for button in [&preview, &pin, &remove] {
-                button.add_css_class("row-action");
-                actions.append(button);
+        let mut names = HashSet::new();
+        let mut duplicates = HashSet::new();
+        let titles: Vec<_> = items.iter().map(|item| item.display_name()).collect();
+        for title in &titles {
+            if !names.insert(title) {
+                duplicates.insert(title);
             }
-            if self.settings.borrow().reduced_motion {
-                actions.add_css_class("no-motion");
-            }
-            content.append(&icon);
-            content.append(&name);
-            content.append(&actions);
-            row.set_child(Some(&content));
-            attach_row_action_reveal(&row, &actions);
-            let accessible_name = if item.pinned {
-                format!("{}, pinned", item.display_name())
-            } else {
-                item.display_name()
-            };
-            let accessible_description = format!(
-                "{}. Space or Enter previews, Ctrl+C copies, and Delete removes this item.",
-                item.path.display()
-            );
-            row.update_property(&[
-                gtk::accessible::Property::Label(&accessible_name),
-                gtk::accessible::Property::Description(&accessible_description),
-                gtk::accessible::Property::KeyShortcuts("Space Enter Ctrl+C Delete"),
-            ]);
-            row.update_relation(&[
-                gtk::accessible::Relation::PosInSet((index + 1) as i32),
-                gtk::accessible::Relation::SetSize(item_count as i32),
-            ]);
+        }
+        for (index, (item, title)) in items.iter().zip(&titles).enumerate() {
+            let row = self.item_row(item, title, duplicates.contains(title), index, items.len());
             self.list.append(&row);
             if selected_snapshot.contains(&item.id) {
                 self.list.select_row(Some(&row));
             }
-            {
-                let ui = self.clone();
-                let path = item.path.clone();
-                preview.connect_clicked(move |_| ui.preview_path(&path));
-            }
-            {
-                let ui = self.clone();
-                let id = item.id;
-                pin.connect_clicked(move |_| {
-                    if let Some(index) = ui.item_index(id)
-                        && let Err(error) = ui.model.borrow_mut().toggle_pinned(index)
-                    {
-                        eprintln!("yeet: {error:#}");
-                    }
-                    ui.refresh();
-                });
-            }
-            {
-                let ui = self.clone();
-                let id = item.id;
-                remove.connect_clicked(move |_| ui.remove_item(id));
-            }
-            attach_context_menu(&content, self, item.id, item.path.clone());
-            add_drag_source(&content, self, Some(item.id));
         }
-        update_selection_accessibility(&self.list);
+        drop(model);
+        self.refreshing.set(false);
+        self.sync_selection();
         if self.shelf_shown.get() {
-            let focus_index = focused_id
-                .as_ref()
-                .and_then(|id| {
-                    self.model
-                        .borrow()
-                        .items()
-                        .iter()
-                        .position(|item| &item.id == id)
-                })
-                .or_else(|| self.first_selected_index())
-                .unwrap_or(0);
-            if selected_snapshot.is_empty() {
-                self.focus_row(focus_index, false);
-            } else {
-                self.focus_row_without_selection(focus_index);
-            }
+            self.focus_selection();
+        }
+    }
+
+    fn focus_selection(&self) {
+        if let Some(index) = self.first_selected_index() {
+            self.focus_row_without_selection(index);
+        } else {
+            self.focus_row(0, false);
         }
     }
 
     fn show(self: &Rc<Self>, monitor: Option<&gdk::Monitor>) {
+        self.cancel_pending_hide();
         match monitor {
             Some(monitor) => {
                 platform::set_shelf_monitor(&self.shelf, monitor, self.settings.borrow().edge)
@@ -848,11 +806,7 @@ impl Ui {
         self.shelf.set_visible(true);
         self.revealer.set_reveal_child(true);
         self.update_position_sampler();
-        if let Some(index) = self.first_selected_index() {
-            self.focus_row_without_selection(index);
-        } else {
-            self.focus_row(0, false);
-        }
+        self.focus_selection();
     }
 
     /// Run the shelf-position sampler only while it has something to sample.
@@ -926,6 +880,7 @@ impl Ui {
     }
 
     fn hide(self: &Rc<Self>) {
+        self.cancel_pending_hide();
         self.shelf_shown.set(false);
         self.summoned_by_drag.set(false);
         self.update_position_sampler();
@@ -960,56 +915,33 @@ impl Ui {
         }
     }
 
-    fn remove_selected(self: &Rc<Self>) {
-        let mut ids: Vec<Uuid> = self.selected.borrow().iter().copied().collect();
-        if ids.is_empty()
-            && let Some(id) = self.focused_id()
-        {
-            ids.push(id);
-        }
-        let mut indices: Vec<usize> = self
-            .model
-            .borrow()
-            .items()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| ids.contains(&item.id).then_some(index))
-            .collect();
-        let next_focus = indices.iter().min().copied().unwrap_or(0);
-        indices.sort_unstable_by(|a, b| b.cmp(a));
-        for index in indices {
-            if let Err(error) = self.model.borrow_mut().remove(index) {
-                eprintln!("yeet: {error:#}");
-            }
-        }
-        self.selected.borrow_mut().clear();
-        self.refresh();
-        self.focus_row(next_focus, false);
-        self.hide_if_empty();
-    }
-
-    fn clear_unpinned(self: &Rc<Self>) {
-        if let Err(error) = self.model.borrow_mut().clear_unpinned() {
-            eprintln!("yeet: {error:#}");
-        }
-        self.selected.borrow_mut().clear();
-        self.refresh();
-        self.hide_if_empty();
-    }
-
     fn copy_selected(&self) {
-        let mut paths = self.selected_paths();
-        if paths.is_empty()
-            && let Some(path) = self.focused_path()
-        {
-            paths.push(path);
-        }
-        if paths.is_empty() {
-            return;
-        }
         let Some(display) = gdk::Display::default() else {
             return;
         };
+        let mut ids = self.selected.borrow().clone();
+        if ids.is_empty()
+            && let Some(id) = self.focused_id()
+        {
+            ids.insert(id);
+        }
+        let model = self.model.borrow();
+        let items: Vec<_> = model
+            .items()
+            .iter()
+            .filter(|item| ids.contains(&item.id))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        if let Some(item) = items.iter().find(|item| !item.path.exists()) {
+            self.report_missing(&item.path);
+            return;
+        }
+        if copy_snippets(&items, &display.clipboard()) {
+            return;
+        }
+        let paths: Vec<_> = items.iter().map(|item| item.path.clone()).collect();
         let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
         let file_list = gdk::FileList::from_array(&files);
         let file_provider = gdk::ContentProvider::for_value(&file_list.to_value());
@@ -1075,42 +1007,66 @@ impl Ui {
             .position(|item| item.id == id)
     }
 
-    /// Show the shelf after a capture added something to it.
-    fn present_capture(self: &Rc<Self>) {
-        self.refresh();
-        self.show(None);
+    fn show_message(&self, message: &str, detail: &str) {
+        gtk::AlertDialog::builder()
+            .message(message)
+            .detail(detail)
+            .build()
+            .show(Some(&self.shelf));
     }
 
-    /// Remove one item by id and settle the selection, list and shelf around it.
-    fn remove_item(self: &Rc<Self>, id: Uuid) {
-        if let Some(index) = self.item_index(id)
-            && let Err(error) = self.model.borrow_mut().remove(index)
-        {
-            eprintln!("yeet: {error:#}");
-        }
-        self.selected.borrow_mut().remove(&id);
-        self.refresh();
-        self.hide_if_empty();
+    fn report_missing(&self, path: &Path) {
+        self.show_message(tr("missing_file"), &path.to_string_lossy());
     }
 
     fn focus_row(&self, index: usize, extend_selection: bool) {
         let Some(row) = self.list.row_at_index(index as i32) else {
-            self.list.grab_focus();
+            if self.undo_button.get_visible() {
+                self.undo_button.grab_focus();
+            } else {
+                self.list.grab_focus();
+            }
             return;
         };
         if !extend_selection {
             self.list.unselect_all();
         }
         self.list.select_row(Some(&row));
-        row.grab_focus();
+        self.focus_list_row(&row);
     }
 
     fn focus_row_without_selection(&self, index: usize) {
         if let Some(row) = self.list.row_at_index(index as i32) {
-            row.grab_focus();
+            self.focus_list_row(&row);
         } else {
             self.list.grab_focus();
         }
+    }
+
+    fn focus_list_row(&self, row: &gtk::ListBoxRow) {
+        row.grab_focus();
+        // Newly rebuilt rows can receive focus before they have coordinates.
+        // Scroll after allocation so a pin or duplicate at the bottom of a
+        // long shelf never leaves keyboard focus on an invisible row.
+        if row.height() > 0 {
+            return;
+        }
+        let Some(adjustment) = self.list.adjustment() else {
+            return;
+        };
+        row.add_tick_callback(move |row, _| {
+            if row.height() == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            if row.has_focus() {
+                let bounds = row.allocation();
+                adjustment.clamp_page(
+                    f64::from(bounds.y()),
+                    f64::from(bounds.y() + bounds.height()),
+                );
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     fn navigate_items(&self, navigation: Navigation, extend_selection: bool) {
@@ -1130,106 +1086,6 @@ impl Ui {
         if let Some(path) = path {
             self.preview_path(&path);
         }
-    }
-
-    fn preview_path(&self, path: &Path) {
-        if is_image(path) {
-            let picture = gtk::Picture::for_filename(path);
-            picture.set_can_shrink(true);
-            picture.set_content_fit(gtk::ContentFit::Contain);
-            picture.update_property(&[gtk::accessible::Property::Label("Image preview")]);
-            let window = gtk::Window::builder()
-                .title(
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("Preview"),
-                )
-                .default_width(720)
-                .default_height(520)
-                .transient_for(&self.shelf)
-                .child(&picture)
-                .build();
-            configure_preview_window(&window);
-            window.present();
-            return;
-        }
-        if is_pdf(path) {
-            match render_pdf_first_page(path) {
-                Ok(preview) => {
-                    let picture = gtk::Picture::for_filename(&preview);
-                    picture.set_can_shrink(true);
-                    picture.set_content_fit(gtk::ContentFit::Contain);
-                    picture.update_property(&[gtk::accessible::Property::Label(
-                        "PDF first-page preview",
-                    )]);
-                    let window = gtk::Window::builder()
-                        .title(
-                            path.file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or(tr("preview")),
-                        )
-                        .default_width(720)
-                        .default_height(520)
-                        .transient_for(&self.shelf)
-                        .child(&picture)
-                        .build();
-                    window.connect_destroy(move |_| cleanup_preview_file(&preview));
-                    configure_preview_window(&window);
-                    window.present();
-                }
-                Err(error) => {
-                    eprintln!(
-                        "yeet: PDF preview unavailable for {}: {error}; opening the default app",
-                        path.display()
-                    );
-                    open_path(path);
-                }
-            }
-            return;
-        }
-        if is_text(path) {
-            match fs::read(path) {
-                Ok(bytes) => {
-                    let truncated = bytes.len() > 256 * 1024;
-                    let bytes = &bytes[..bytes.len().min(256 * 1024)];
-                    let mut text = String::from_utf8_lossy(bytes).into_owned();
-                    if truncated {
-                        text.push_str("\n\n— Preview truncated —");
-                    }
-                    let view = gtk::TextView::new();
-                    view.set_editable(false);
-                    view.set_cursor_visible(false);
-                    view.set_wrap_mode(gtk::WrapMode::WordChar);
-                    view.buffer().set_text(&text);
-                    view.update_property(&[
-                        gtk::accessible::Property::Label("Text preview"),
-                        gtk::accessible::Property::ReadOnly(true),
-                        gtk::accessible::Property::MultiLine(true),
-                    ]);
-                    let scroll = gtk::ScrolledWindow::builder()
-                        .min_content_width(640)
-                        .min_content_height(480)
-                        .child(&view)
-                        .build();
-                    let window = gtk::Window::builder()
-                        .title(
-                            path.file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or("Preview"),
-                        )
-                        .default_width(720)
-                        .default_height(520)
-                        .transient_for(&self.shelf)
-                        .child(&scroll)
-                        .build();
-                    configure_preview_window(&window);
-                    window.present();
-                }
-                Err(error) => eprintln!("yeet: preview failed: {error}"),
-            }
-            return;
-        }
-        open_path(path);
     }
 
     fn flash_duplicates(&self, ids: &[Uuid]) {
@@ -1256,6 +1112,25 @@ impl Ui {
         });
     }
 
+    fn select_report(&self, report: &AddReport) {
+        if report.added == 0 && report.duplicate_ids.is_empty() {
+            return;
+        }
+        let mut selected = self.selected.borrow_mut();
+        selected.clear();
+        if self.settings.borrow().stack_multi_drop {
+            selected.extend(
+                report
+                    .added_ids
+                    .iter()
+                    .chain(&report.duplicate_ids)
+                    .copied(),
+            );
+        } else if let Some(id) = report.duplicate_ids.first().or(report.added_ids.last()) {
+            selected.insert(*id);
+        }
+    }
+
     fn present_drop_report(self: &Rc<Self>, report: AddReport, monitor: Option<&gdk::Monitor>) {
         if report.rejected > 0 {
             eprintln!(
@@ -1266,15 +1141,7 @@ impl Ui {
         if report.added == 0 && report.duplicate_ids.is_empty() {
             return;
         }
-        if !report.duplicate_ids.is_empty() {
-            let mut selected = self.selected.borrow_mut();
-            selected.clear();
-            selected.extend(report.duplicate_ids.iter().copied());
-        } else if self.settings.borrow().stack_multi_drop && report.added_ids.len() > 1 {
-            let mut selected = self.selected.borrow_mut();
-            selected.clear();
-            selected.extend(report.added_ids.iter().copied());
-        }
+        self.select_report(&report);
         self.refresh();
         self.show(monitor);
         if !report.duplicate_ids.is_empty() {
@@ -1291,11 +1158,13 @@ impl Ui {
             gtk::accessible::Property::Label(tr("shelf_items")),
             gtk::accessible::Property::Description(tr("shelf_items_help")),
         ]);
-        self.empty.set_text(tr("drop_here"));
+        self.drag_all.set_text(tr("drag_all"));
+        self.update_recovery();
         self.empty
             .update_property(&[gtk::accessible::Property::Label(tr("empty_help"))]);
-        self.clear_button
-            .set_tooltip_text(Some(tr("clear_unpinned")));
+        self.hide_button.set_tooltip_text(Some(tr("hide_shelf")));
+        self.undo_button.set_tooltip_text(Some(tr("restore_items")));
+        set_button_accessibility(&self.undo_button, tr("restore_items"), "Ctrl+Z");
         self.clipboard_button
             .set_tooltip_text(Some(tr("capture_clipboard")));
         self.preferences_button
@@ -1325,39 +1194,28 @@ impl Ui {
             if let Ok(value) = clipboard
                 .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
                 .await
-                && let Ok(files) = value.get::<gdk::FileList>()
+                && receive_drop(&ui, &value, None)
             {
-                let paths = files.files().into_iter().filter_map(|file| file.path());
-                if ui.model.borrow_mut().add_paths(paths).unwrap_or(0) > 0 {
-                    ui.present_capture();
-                    return;
-                }
+                return;
             }
             if let Ok(Some(texture)) = clipboard.read_texture_future().await
-                && let Ok(path) = ui.model.borrow().managed_path("png")
-                && texture.save_to_png(&path).is_ok()
-                && ui
-                    .model
-                    .borrow_mut()
-                    .add_managed_path_with_mime(
-                        path,
-                        tr("clipboard_image").to_owned(),
-                        Some("image/png".to_owned()),
-                    )
-                    .unwrap_or(false)
+                && receive_drop(&ui, &texture.to_value(), None)
             {
-                ui.present_capture();
                 return;
             }
             if let Ok(Some(text)) = clipboard.read_text_future().await
-                && ui.model.borrow_mut().add_text(&text).unwrap_or(false)
+                && receive_drop(&ui, &text.to_value(), None)
             {
-                ui.present_capture();
+                return;
+            }
+            if ui.shelf_shown.get() {
+                ui.show_message(tr("clipboard_empty"), "");
             }
         });
     }
 
     fn show_settings(self: &Rc<Self>) {
+        self.cancel_pending_hide();
         let window = gtk::Window::builder()
             .title(tr("settings_title"))
             .default_width(380)
@@ -1471,24 +1329,45 @@ impl Ui {
         } else {
             12
         };
-        add_setting_row(
-            &grid,
-            disabled_outputs_row,
-            tr("disabled_outputs"),
-            &disabled_outputs,
-        );
-        window.set_child(Some(&grid));
-
+        if !settings.disabled_outputs.is_empty()
+            || gdk::Display::default().is_some_and(|d| d.monitors().n_items() > 1)
         {
-            let ui = self.clone();
-            auto_hide.connect_active_notify(move |switch| {
-                ui.settings.borrow_mut().auto_hide = switch.is_active();
-                ui.save_settings();
-                if switch.is_active() {
-                    ui.hide_if_empty();
-                }
-            });
+            add_setting_row(
+                &grid,
+                disabled_outputs_row,
+                tr("disabled_outputs"),
+                &disabled_outputs,
+            );
         }
+        if !watchable && platform::uses_edge_strips() {
+            let hint = gtk::Label::new(None);
+            let update = move |hint: &gtk::Label, edge: &gtk::DropDown| {
+                hint.set_text(tr(if edge.selected() == 0 {
+                    "drag_left"
+                } else {
+                    "drag_right"
+                }));
+            };
+            hint.set_wrap(true);
+            hint.set_xalign(0.);
+            update(&hint, &edge);
+            grid.insert_row(1);
+            grid.attach(&hint, 0, 1, 2, 1);
+            edge.connect_selected_notify(move |edge| update(&hint, edge));
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(720)
+            .child(&grid)
+            .build();
+        window.set_child(Some(&scroll));
+
+        // Apply on the next removal, so changing this switch on an
+        // empty shelf does not hide its own settings dialog.
+        connect_setting(&auto_hide, self, |settings, value| {
+            settings.auto_hide = value
+        });
         {
             let ui = self.clone();
             summon_on_drag.connect_active_notify(move |switch| {
@@ -1674,6 +1553,7 @@ impl Ui {
                 ui.show_settings();
             });
         }
+        close_on_escape(&window);
         window.present();
     }
 
@@ -1689,6 +1569,22 @@ impl Ui {
             platform::refresh_window_theme(edge);
         }
     }
+}
+
+fn close_on_escape(window: &gtk::Window) {
+    let keys = gtk::EventControllerKey::new();
+    let window_for_keys = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            if let Some(window) = window_for_keys.upgrade() {
+                window.close();
+            }
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    window.add_controller(keys);
 }
 
 fn finish_shelf_hide(shelf: &gtk::ApplicationWindow) {
@@ -1731,6 +1627,13 @@ fn add_setting_row(grid: &gtk::Grid, row: i32, text: &str, control: &impl IsA<gt
     let label = gtk::Label::new(Some(text));
     label.set_halign(gtk::Align::Start);
     label.set_hexpand(true);
+    label.set_wrap(true);
+    label.set_xalign(0.);
+    label.set_mnemonic_widget(Some(control));
+    if control.as_ref().is::<gtk::Switch>() {
+        control.as_ref().set_halign(gtk::Align::End);
+        control.as_ref().set_valign(gtk::Align::Center);
+    }
     grid.attach(&label, 0, row, 1, 1);
     grid.attach(control, 1, row, 1, 1);
 }
@@ -1758,317 +1661,6 @@ fn apply_theme(theme: Theme) {
     settings.set_gtk_application_prefer_dark_theme(theme == Theme::Dark);
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ActiveDragItem {
-    id: Uuid,
-    path: PathBuf,
-    pinned: bool,
-}
-
-/// The shelf fields a drag needs, snapshotted so the drag outlives the row.
-fn active_item(item: &ShelfItem) -> ActiveDragItem {
-    ActiveDragItem {
-        id: item.id,
-        path: item.path.clone(),
-        pinned: item.pinned,
-    }
-}
-
-fn add_drag_source(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, source_id: Option<Uuid>) {
-    let source = gtk::DragSource::builder()
-        .actions(gdk::DragAction::COPY)
-        .build();
-    let cancelled = Rc::new(Cell::new(false));
-    let active_items = Rc::new(RefCell::new(Vec::<ActiveDragItem>::new()));
-
-    {
-        let ui = ui.clone();
-        let cancelled = cancelled.clone();
-        let active_items = active_items.clone();
-        source.connect_prepare(move |source, _, _| {
-            cancelled.set(false);
-            let selected = ui.selected.borrow();
-            let model = ui.model.borrow();
-            let items: Vec<ActiveDragItem> = match source_id {
-                Some(source_id) if selected.contains(&source_id) => model
-                    .items()
-                    .iter()
-                    .filter(|item| selected.contains(&item.id))
-                    .map(active_item)
-                    .collect(),
-                Some(source_id) => model
-                    .items()
-                    .iter()
-                    .find(|item| item.id == source_id)
-                    .map(active_item)
-                    .into_iter()
-                    .collect(),
-                None => model.items().iter().map(active_item).collect(),
-            };
-            source.set_actions(
-                match DragOffer::for_items(items.iter().map(|item| item.pinned)) {
-                    DragOffer::CopyOnly => gdk::DragAction::COPY,
-                    DragOffer::CopyAndMove => gdk::DragAction::COPY | gdk::DragAction::MOVE,
-                },
-            );
-            *active_items.borrow_mut() = items.clone();
-            let files: Vec<gio::File> = items
-                .iter()
-                .map(|item| gio::File::for_path(&item.path))
-                .collect();
-            if files.is_empty() {
-                return None;
-            }
-            ui.drag_active.set(true);
-            let file_list = gdk::FileList::from_array(&files);
-            let mut providers = vec![gdk::ContentProvider::for_value(&file_list.to_value())];
-            if let [active] = items.as_slice() {
-                let item = model.items().iter().find(|item| item.id == active.id);
-                if let Some(item) = item
-                    && let Ok(Some(payload)) = snippet_drag_payload(item)
-                {
-                    let bytes = glib::Bytes::from_owned(payload.bytes);
-                    providers.push(gdk::ContentProvider::for_bytes(&payload.mime_type, &bytes));
-                    if payload.mime_type.starts_with("text/")
-                        && let Ok(text) = std::str::from_utf8(bytes.as_ref())
-                    {
-                        providers.push(gdk::ContentProvider::for_value(&text.to_value()));
-                    } else if payload.mime_type.starts_with("image/")
-                        && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
-                    {
-                        providers.push(gdk::ContentProvider::for_value(&texture.to_value()));
-                    }
-                }
-            }
-            Some(gdk::ContentProvider::new_union(&providers))
-        });
-    }
-    {
-        let cancelled = cancelled.clone();
-        source.connect_drag_cancel(move |_, _, _| {
-            cancelled.set(true);
-            false
-        });
-    }
-    {
-        let active_items = active_items.clone();
-        source.connect_drag_begin(move |_, drag| {
-            let icon = gtk::Image::from_icon_name("text-x-generic-symbolic");
-            icon.set_pixel_size(32);
-            let count = gtk::Label::new(Some(&active_items.borrow().len().to_string()));
-            count.add_css_class("drag-count");
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            content.add_css_class("drag-preview");
-            content.append(&icon);
-            content.append(&count);
-            gtk::DragIcon::for_drag(drag).set_child(Some(&content));
-        });
-    }
-    {
-        let ui = ui.clone();
-        source.connect_drag_end(move |_, drag, delete_data| {
-            ui.drag_active.set(false);
-            let selected_action = drag.selected_action();
-            let selected_effect = if selected_action.contains(gdk::DragAction::MOVE) {
-                DropEffect::Move
-            } else if selected_action.contains(gdk::DragAction::COPY) {
-                DropEffect::Copy
-            } else {
-                DropEffect::None
-            };
-            let completion = DragCompletion::from_backend(
-                cancelled.replace(false),
-                selected_effect,
-                delete_data,
-            );
-            let items = std::mem::take(&mut *active_items.borrow_mut());
-            let ids: Vec<Uuid> = items.into_iter().map(|item| item.id).collect();
-            if completion.accepted() {
-                match ui.model.borrow_mut().remove_ids_after_drop(&ids) {
-                    Ok(_) => {
-                        let mut selected = ui.selected.borrow_mut();
-                        for id in ids {
-                            selected.remove(&id);
-                        }
-                    }
-                    Err(error) => eprintln!("yeet: {error:#}"),
-                }
-            }
-            ui.refresh();
-            ui.hide_if_empty();
-        });
-    }
-    widget.add_controller(source);
-}
-
-fn attach_drop_target(
-    widget: &impl IsA<gtk::Widget>,
-    ui: &Rc<Ui>,
-    reveal_on_enter: bool,
-    monitor: Option<gdk::Monitor>,
-) {
-    let target = gtk::DropTarget::new(
-        glib::Type::INVALID,
-        gdk::DragAction::COPY | gdk::DragAction::MOVE,
-    );
-    target.set_types(&[
-        gdk::FileList::static_type(),
-        String::static_type(),
-        gdk::Texture::static_type(),
-    ]);
-    {
-        let ui = ui.clone();
-        let monitor = monitor.clone();
-        let drop_widget = widget.as_ref().clone();
-        target.connect_enter(move |_, _, _| {
-            drop_widget.add_css_class("drop-active");
-            if reveal_on_enter {
-                ui.show(monitor.as_ref());
-            }
-            gdk::DragAction::COPY
-        });
-    }
-    {
-        let drop_widget = widget.as_ref().clone();
-        target.connect_leave(move |_| drop_widget.remove_css_class("drop-active"));
-    }
-    {
-        let ui = ui.clone();
-        let drop_widget = widget.as_ref().clone();
-        let monitor = monitor.clone();
-        target.connect_drop(move |_, value, _, _| {
-            drop_widget.remove_css_class("drop-active");
-            let deduplicate_items = ui.settings.borrow().deduplicate_items;
-            let result = if let Ok(files) = value.get::<gdk::FileList>() {
-                let payload = DropPayload::from_files(files.files());
-                add_drop_payload(&mut ui.model.borrow_mut(), payload, deduplicate_items)
-            } else if let Ok(text) = value.get::<String>() {
-                if let Some(payload) = DropPayload::from_uri_list(&text) {
-                    add_drop_payload(&mut ui.model.borrow_mut(), payload, deduplicate_items)
-                } else {
-                    ui.model
-                        .borrow_mut()
-                        .add_text(&text)
-                        .map(AddReport::for_added)
-                }
-            } else if let Ok(texture) = value.get::<gdk::Texture>() {
-                let path = match ui.model.borrow().managed_path("png") {
-                    Ok(path) => path,
-                    Err(error) => {
-                        eprintln!("yeet: {error}");
-                        return false;
-                    }
-                };
-                if let Err(error) = texture.save_to_png(&path) {
-                    eprintln!("yeet: image drop failed: {error}");
-                    return false;
-                }
-                ui.model
-                    .borrow_mut()
-                    .add_managed_path_with_mime(
-                        path,
-                        tr("image_snippet").to_owned(),
-                        Some("image/png".to_owned()),
-                    )
-                    .map(AddReport::for_added)
-            } else {
-                return false;
-            };
-            match result {
-                Ok(report) => {
-                    ui.present_drop_report(report, monitor.as_ref());
-                    true
-                }
-                Err(error) => {
-                    eprintln!("yeet: {error:#}");
-                    false
-                }
-            }
-        });
-    }
-    widget.add_controller(target);
-}
-
-#[derive(Debug, Default, Eq, PartialEq)]
-struct DropPayload {
-    paths: Vec<PathBuf>,
-    remote_uris: Vec<String>,
-    rejected: usize,
-}
-
-impl DropPayload {
-    fn from_files(files: Vec<gio::File>) -> Self {
-        let mut payload = Self::default();
-        for file in files {
-            // GTK resolves completed file promises to local paths. Browser HTTP(S)
-            // references remain lightweight shortcuts; other remote schemes are
-            // counted as rejected instead of being silently treated as local files.
-            if let Some(path) = file.path() {
-                payload.paths.push(path);
-                continue;
-            }
-            payload.push_uri(file.uri().as_str());
-        }
-        payload
-    }
-
-    fn from_uri_list(text: &str) -> Option<Self> {
-        let mut payload = Self::default();
-        let mut found_uri = false;
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if !looks_like_uri(line) {
-                return None;
-            }
-            found_uri = true;
-            payload.push_uri(line);
-        }
-        found_uri.then_some(payload)
-    }
-
-    fn push_uri(&mut self, uri: &str) {
-        if is_file_uri(uri) {
-            if let Some(path) = gio::File::for_uri(uri).path() {
-                self.paths.push(path);
-            } else {
-                self.rejected += 1;
-            }
-        } else if is_web_uri(uri) {
-            self.remote_uris.push(uri.to_owned());
-        } else {
-            self.rejected += 1;
-        }
-    }
-}
-
-fn add_drop_payload(
-    model: &mut ShelfModel,
-    payload: DropPayload,
-    deduplicate_items: bool,
-) -> std::io::Result<AddReport> {
-    let mut report = model.add_paths_report_with_deduplication(payload.paths, deduplicate_items)?;
-    report.rejected += payload.rejected;
-    for uri in payload.remote_uris {
-        report.merge(model.add_remote_uri_report_with_deduplication(&uri, deduplicate_items)?);
-    }
-    Ok(report)
-}
-
-fn looks_like_uri(value: &str) -> bool {
-    let Some((scheme, remainder)) = value.split_once(':') else {
-        return false;
-    };
-    !remainder.is_empty()
-        && !scheme.is_empty()
-        && scheme.bytes().enumerate().all(|(index, byte)| match byte {
-            b'a'..=b'z' | b'A'..=b'Z' => true,
-            b'0'..=b'9' | b'+' | b'-' | b'.' => index > 0,
-            _ => false,
-        })
-}
-
 fn install_keyboard(ui: &Rc<Ui>) {
     let keys = gtk::EventControllerKey::new();
     let ui_for_keys = ui.clone();
@@ -2079,12 +1671,10 @@ fn install_keyboard(ui: &Rc<Ui>) {
         match action {
             KeyboardAction::Hide => ui_for_keys.hide(),
             KeyboardAction::Remove => ui_for_keys.remove_selected(),
+            KeyboardAction::Restore => ui_for_keys.restore_last(),
             KeyboardAction::Preview => ui_for_keys.preview_selected(),
             KeyboardAction::Copy => ui_for_keys.copy_selected(),
-            KeyboardAction::SelectAll => {
-                ui_for_keys.list.select_all();
-                update_selection_accessibility(&ui_for_keys.list);
-            }
+            KeyboardAction::SelectAll => ui_for_keys.list.select_all(),
             KeyboardAction::Navigate(navigation) => ui_for_keys.navigate_items(
                 navigation,
                 modifiers.contains(gdk::ModifierType::SHIFT_MASK),
@@ -2107,6 +1697,7 @@ enum Navigation {
 enum KeyboardAction {
     Hide,
     Remove,
+    Restore,
     Preview,
     Copy,
     SelectAll,
@@ -2114,21 +1705,25 @@ enum KeyboardAction {
 }
 
 fn keyboard_action(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<KeyboardAction> {
-    let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
-    if control && matches!(key, gdk::Key::a | gdk::Key::A) {
-        return Some(KeyboardAction::SelectAll);
-    }
-    if control && matches!(key, gdk::Key::c | gdk::Key::C) {
-        return Some(KeyboardAction::Copy);
-    }
-    if control
-        || modifiers.intersects(
-            gdk::ModifierType::ALT_MASK
-                | gdk::ModifierType::META_MASK
-                | gdk::ModifierType::SUPER_MASK,
-        )
-    {
+    // Wayland may still include a pointer button after dropping in a
+    // different client. Only keyboard modifiers affect shelf shortcuts.
+    if modifiers.intersects(
+        gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::META_MASK
+            | gdk::ModifierType::SUPER_MASK
+            | gdk::ModifierType::HYPER_MASK,
+    ) {
         return None;
+    }
+    if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+        return match key {
+            gdk::Key::z | gdk::Key::Z if !modifiers.contains(gdk::ModifierType::SHIFT_MASK) => {
+                Some(KeyboardAction::Restore)
+            }
+            gdk::Key::a | gdk::Key::A => Some(KeyboardAction::SelectAll),
+            gdk::Key::c | gdk::Key::C => Some(KeyboardAction::Copy),
+            _ => None,
+        };
     }
     match key {
         gdk::Key::Escape => Some(KeyboardAction::Hide),
@@ -2181,73 +1776,6 @@ fn set_button_accessibility(button: &gtk::Button, label: &str, shortcuts: &str) 
     }
 }
 
-fn attach_row_action_reveal(row: &gtk::ListBoxRow, actions: &gtk::Box) {
-    let hovered = Rc::new(Cell::new(false));
-    let focused = Rc::new(Cell::new(false));
-
-    let motion = gtk::EventControllerMotion::new();
-    {
-        let actions = actions.clone();
-        let hovered = hovered.clone();
-        motion.connect_enter(move |_, _, _| {
-            hovered.set(true);
-            actions.add_css_class("actions-revealed");
-        });
-    }
-    {
-        let actions = actions.clone();
-        let hovered = hovered.clone();
-        let focused = focused.clone();
-        motion.connect_leave(move |_| {
-            hovered.set(false);
-            if !focused.get() {
-                actions.remove_css_class("actions-revealed");
-            }
-        });
-    }
-    row.add_controller(motion);
-
-    let focus = gtk::EventControllerFocus::new();
-    {
-        let actions = actions.clone();
-        let focused = focused.clone();
-        focus.connect_enter(move |_| {
-            focused.set(true);
-            actions.add_css_class("actions-revealed");
-        });
-    }
-    {
-        let actions = actions.clone();
-        focus.connect_leave(move |_| {
-            focused.set(false);
-            if !hovered.get() {
-                actions.remove_css_class("actions-revealed");
-            }
-        });
-    }
-    row.add_controller(focus);
-}
-
-fn configure_preview_window(window: &gtk::Window) {
-    window.set_accessible_role(gtk::AccessibleRole::Dialog);
-    window.update_property(&[
-        gtk::accessible::Property::Label("Item preview"),
-        gtk::accessible::Property::Description("Press Escape to close the preview."),
-        gtk::accessible::Property::KeyShortcuts("Escape"),
-    ]);
-    let keys = gtk::EventControllerKey::new();
-    let window_for_keys = window.clone();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape {
-            window_for_keys.close();
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
-        }
-    });
-    window.add_controller(keys);
-}
-
 fn update_selection_accessibility(list: &gtk::ListBox) {
     let selected: HashSet<i32> = list
         .selected_rows()
@@ -2265,287 +1793,10 @@ fn update_selection_accessibility(list: &gtk::ListBox) {
     }
 }
 
-fn item_icon(path: &Path) -> gtk::Widget {
-    if is_image(path) {
-        let picture = gtk::Picture::new();
-        picture.set_content_fit(gtk::ContentFit::Cover);
-        picture.set_size_request(28, 28);
-        let path = path.to_path_buf();
-        if let Some(texture) = THUMBNAIL_CACHE.with(|cache| cache.borrow().get(&path).cloned()) {
-            picture.set_paintable(Some(&texture));
-        } else {
-            let file = gio::File::for_path(&path);
-            let within_cap = file
-                .query_info(
-                    "standard::size",
-                    gio::FileQueryInfoFlags::NONE,
-                    gio::Cancellable::NONE,
-                )
-                .is_ok_and(|info| info.size() <= 20 * 1024 * 1024);
-            if within_cap {
-                let picture = picture.clone();
-                glib::spawn_future_local(async move {
-                    let Ok((bytes, _)) = file.load_bytes_future().await else {
-                        return;
-                    };
-                    let Ok(texture) = gdk::Texture::from_bytes(&bytes) else {
-                        return;
-                    };
-                    picture.set_paintable(Some(&texture));
-                    THUMBNAIL_CACHE.with(|cache| {
-                        let mut cache = cache.borrow_mut();
-                        if cache.len() >= 128 {
-                            cache.clear();
-                        }
-                        cache.insert(path, texture);
-                    });
-                });
-            }
-        }
-        return picture.upcast();
-    }
-    let file = gio::File::for_path(path);
-    let image = file
-        .query_info(
-            "standard::icon",
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        )
-        .ok()
-        .and_then(|info| info.icon())
-        .map(|icon| gtk::Image::from_gicon(&icon))
-        .unwrap_or_else(|| {
-            gtk::Image::from_icon_name(if path.is_dir() {
-                "folder-symbolic"
-            } else {
-                "text-x-generic-symbolic"
-            })
-        });
-    image.set_pixel_size(32);
-    image.upcast()
-}
-
-fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid, path: PathBuf) {
-    let popover = gtk::Popover::new();
-    popover.set_has_arrow(true);
-    popover.set_parent(widget);
-    let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let open = gtk::Button::with_label(tr("open"));
-    let reveal = gtk::Button::with_label(tr("reveal"));
-    let copy = gtk::Button::with_label(tr("copy_path"));
-    let remove = gtk::Button::with_label(tr("remove"));
-    let clear = gtk::Button::with_label(tr("clear_unpinned"));
-    for button in [&open, &reveal, &copy, &remove, &clear] {
-        button.add_css_class("flat");
-        button.add_css_class("context-action");
-        menu.append(button);
-    }
-    popover.set_child(Some(&menu));
-
-    {
-        let path = path.clone();
-        open.connect_clicked(move |_| open_path(&path));
-    }
-    {
-        let path = path.clone();
-        reveal.connect_clicked(move |_| {
-            if let Some(parent) = path.parent() {
-                open_path(parent);
-            }
-        });
-    }
-    {
-        let path = path.clone();
-        copy.connect_clicked(move |_| {
-            if let Some(display) = gdk::Display::default() {
-                display.clipboard().set_text(&path.to_string_lossy());
-            }
-        });
-    }
-    {
-        let ui = ui.clone();
-        remove.connect_clicked(move |_| ui.remove_item(id));
-    }
-    {
-        let ui = ui.clone();
-        clear.connect_clicked(move |_| ui.clear_unpinned());
-    }
-    let click = gtk::GestureClick::new();
-    click.set_button(gdk::BUTTON_SECONDARY);
-    let popover_for_click = popover.clone();
-    click.connect_pressed(move |gesture, _, x, y| {
-        popover_for_click.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        popover_for_click.popup();
-        gesture.set_state(gtk::EventSequenceState::Claimed);
-    });
-    widget.add_controller(click);
-    let long_press = gtk::GestureLongPress::new();
-    long_press.connect_pressed(move |gesture, x, y| {
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        popover.popup();
-        gesture.set_state(gtk::EventSequenceState::Claimed);
-    });
-    widget.add_controller(long_press);
-}
-
 fn open_path(path: &Path) {
     let uri = gio::File::for_path(path).uri();
     if let Err(error) = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE) {
         eprintln!("yeet: open failed: {error}");
-    }
-}
-
-fn is_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "svg"
-            )
-        })
-}
-
-fn is_text(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "txt"
-                    | "md"
-                    | "json"
-                    | "toml"
-                    | "yaml"
-                    | "yml"
-                    | "rs"
-                    | "py"
-                    | "go"
-                    | "c"
-                    | "h"
-                    | "cpp"
-                    | "js"
-                    | "ts"
-                    | "css"
-                    | "html"
-                    | "log"
-                    | "url"
-            )
-        })
-}
-
-fn is_pdf(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct MimePayload {
-    mime_type: String,
-    bytes: Vec<u8>,
-}
-
-fn snippet_drag_payload(item: &ShelfItem) -> std::io::Result<Option<MimePayload>> {
-    let mime_type = item
-        .mime_type
-        .clone()
-        .or_else(|| legacy_snippet_mime_type(item));
-    let Some(mime_type) = mime_type else {
-        return Ok(None);
-    };
-    Ok(Some(MimePayload {
-        mime_type,
-        bytes: fs::read(&item.path)?,
-    }))
-}
-
-fn legacy_snippet_mime_type(item: &ShelfItem) -> Option<String> {
-    if !item.managed {
-        return None;
-    }
-    let extension = item.path.extension()?.to_str()?;
-    if extension.eq_ignore_ascii_case("txt") {
-        Some("text/plain".to_owned())
-    } else if extension.eq_ignore_ascii_case("png") {
-        Some("image/png".to_owned())
-    } else {
-        None
-    }
-}
-
-fn render_pdf_first_page(path: &Path) -> std::io::Result<PathBuf> {
-    render_pdf_first_page_with(path, |path, base| {
-        let mut renderer = std::process::Command::new("pdftoppm");
-        renderer
-            .args([
-                "-f",
-                "1",
-                "-l",
-                "1",
-                "-singlefile",
-                "-scale-to",
-                "1400",
-                "-png",
-            ])
-            .arg(path)
-            .arg(base);
-        hide_console_window(&mut renderer);
-        renderer.status().map(|status| status.success())
-    })
-}
-
-/// Keep a console-subsystem helper from flashing a window over the shelf.
-///
-/// Release builds of Yeet are GUI-subsystem, so Windows hands any console
-/// child it launches a brand new console — a black rectangle that appears and
-/// disappears on screen. `CREATE_NO_WINDOW` suppresses it.
-#[cfg(target_os = "windows")]
-fn hide_console_window(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(target_os = "windows"))]
-fn hide_console_window(_command: &mut std::process::Command) {}
-
-fn render_pdf_first_page_with(
-    path: &Path,
-    renderer: impl FnOnce(&Path, &Path) -> std::io::Result<bool>,
-) -> std::io::Result<PathBuf> {
-    let directory = std::env::temp_dir().join("yeet/previews");
-    fs::create_dir_all(&directory)?;
-    let base = directory.join(format!("preview-{}", Uuid::new_v4()));
-    let preview = base.with_extension("png");
-    let rendered = renderer(path, &base);
-    match rendered {
-        Ok(true) if preview.is_file() => Ok(preview),
-        Ok(true) => Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "PDF renderer succeeded without producing a preview image",
-        )),
-        Ok(false) => {
-            cleanup_preview_file(&preview);
-            Err(std::io::Error::other("PDF renderer exited unsuccessfully"))
-        }
-        Err(error) => {
-            cleanup_preview_file(&preview);
-            Err(error)
-        }
-    }
-}
-
-fn cleanup_preview_file(path: &Path) {
-    if let Err(error) = fs::remove_file(path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!(
-            "yeet: could not remove preview file {}: {error}",
-            path.display()
-        );
     }
 }
 
@@ -2585,22 +1836,25 @@ fn install_css() {
          .yeet-shelf.shelf-dormant { background: transparent; border-color: transparent; }\n\
          .yeet-edge { background: alpha(@theme_selected_bg_color, 0.04); }\n\
          .yeet-edge:drop(active) { background: alpha(@theme_selected_bg_color, 0.65); }\n\
-         .yeet-shelf.drop-active { border: 3px solid @theme_selected_bg_color; background: alpha(@theme_selected_bg_color, 0.16); }\n\
+         .yeet-shelf.drop-active { border: 3px solid @theme_selected_bg_color; background: mix(@theme_bg_color, @theme_selected_bg_color, 0.16); }\n\
          .yeet-shelf.duplicate { border: 3px solid @warning_color; }\n\
-         .boxed-list row.duplicate { background: alpha(@warning_color, 0.30); outline: 3px solid @warning_color; outline-offset: -3px; }\n\
-         .title { font-weight: 800; letter-spacing: 2px; }\n\
+         .boxed-list row.duplicate { background: mix(@theme_base_color, @warning_color, 0.30); outline: 3px solid @warning_color; outline-offset: -3px; }\n\
          .drag-preview { padding: 8px; border-radius: 10px; background: @theme_bg_color; border: 1px solid @theme_selected_bg_color; }\n\
          .drag-count { min-width: 20px; min-height: 20px; border-radius: 10px; color: @theme_selected_fg_color; background: @theme_selected_bg_color; font-weight: bold; }\n\
-         .boxed-list row { border-radius: 8px; margin-bottom: 3px; transition: 160ms ease-in-out; }\n\
-         .row-actions { opacity: 0.42; transition: opacity 160ms ease-in-out; }\n\
-         .row-actions.actions-revealed, .boxed-list row:selected .row-actions { opacity: 1; }\n\
+         .shelf-footer, .stack-handle, .yeet-shelf .boxed-list > label { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
+         .boxed-list row { background: alpha(@theme_base_color, 0.90); border-radius: 8px; margin-bottom: 3px; transition: 160ms ease-in-out; }\n\
+         .row-actions { opacity: 0.72; transition: opacity 160ms ease-in-out; }\n\
+         .row-actions.has-pin, .row-actions.actions-revealed, .boxed-list row:selected .row-actions { opacity: 1; }\n\
          .row-actions.no-motion { transition: none; }\n\
          .row-action { min-width: 30px; min-height: 30px; padding: 3px; }\n\
          .touch-target { min-width: 32px; min-height: 32px; padding: 4px; }\n\
-         .context-action { min-height: 34px; padding: 6px 10px; }\n\
-         .boxed-list row:selected { background: @theme_selected_bg_color; color: @theme_selected_fg_color; }\n\
+         .row-action:not(:disabled):not(.pinned), .shelf-footer button:not(:disabled) { color: @theme_text_color; }\n\
+         .row-action.pinned, .boxed-list row:selected .row-action.pinned { background: @theme_fg_color; color: @theme_bg_color; border-radius: 50%; }\n\
+         .context-action { min-height: 34px; padding: 6px 10px; color: @theme_fg_color; }\n\
+         .boxed-list row:selected { background: mix(@theme_base_color, @theme_selected_bg_color, 0.24); color: @theme_text_color; box-shadow: inset 3px 0 @theme_selected_bg_color; }\n\
+         .yeet-shelf:backdrop .boxed-list row:selected { background: mix(@theme_base_color, @theme_text_color, 0.10); box-shadow: none; }\n\
          .boxed-list row:focus-visible, button:focus-visible, switch:focus-visible, spinbutton:focus-visible, dropdown:focus-visible { outline: 3px solid @theme_selected_bg_color; outline-offset: -3px; }\n\
-         .boxed-list row:selected:focus-visible { outline-color: @theme_selected_fg_color; }",
+",
     );
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -2690,6 +1944,23 @@ mod tests {
             Some(KeyboardAction::Copy)
         );
         assert_eq!(
+            keyboard_action(gdk::Key::z, control),
+            Some(KeyboardAction::Restore)
+        );
+        assert_eq!(keyboard_action(gdk::Key::z, none), None);
+        assert_eq!(
+            keyboard_action(gdk::Key::z, control | gdk::ModifierType::BUTTON1_MASK),
+            Some(KeyboardAction::Restore)
+        );
+        assert_eq!(
+            keyboard_action(gdk::Key::z, control | gdk::ModifierType::ALT_MASK),
+            None
+        );
+        assert_eq!(
+            keyboard_action(gdk::Key::z, control | gdk::ModifierType::SHIFT_MASK),
+            None
+        );
+        assert_eq!(
             keyboard_action(gdk::Key::space, none),
             Some(KeyboardAction::Preview)
         );
@@ -2717,127 +1988,5 @@ mod tests {
     fn copied_paths_keep_model_order_and_are_line_separated() {
         let paths = [PathBuf::from("first.txt"), PathBuf::from("second.txt")];
         assert_eq!(paths_as_text(&paths), "first.txt\nsecond.txt");
-    }
-
-    #[test]
-    fn uri_list_keeps_multiple_files_directories_and_remote_urls() {
-        let first = gio::File::for_path("/tmp/first file.txt").uri();
-        let directory = gio::File::for_path("/tmp/a-directory").uri();
-        let text = format!(
-            "# text/uri-list comment\r\n{first}\r\n{directory}\r\nhttps://example.com/file.pdf\r\nftp://example.com/unsupported\r\n"
-        );
-
-        let payload = DropPayload::from_uri_list(&text).unwrap();
-
-        assert_eq!(payload.paths.len(), 2);
-        assert_eq!(payload.paths[0], PathBuf::from("/tmp/first file.txt"));
-        assert_eq!(payload.paths[1], PathBuf::from("/tmp/a-directory"));
-        assert_eq!(payload.remote_uris, vec!["https://example.com/file.pdf"]);
-        assert_eq!(payload.rejected, 1);
-    }
-
-    #[test]
-    fn ordinary_text_containing_a_url_remains_a_text_snippet() {
-        assert!(DropPayload::from_uri_list("Download this:\nhttps://example.com/file").is_none());
-    }
-
-    #[test]
-    fn file_like_browser_drop_preserves_remote_uri_without_fetching_it() {
-        let payload =
-            DropPayload::from_files(vec![gio::File::for_uri("https://example.com/archive.zip")]);
-
-        assert!(payload.paths.is_empty());
-        assert_eq!(payload.remote_uris, vec!["https://example.com/archive.zip"]);
-        assert_eq!(payload.rejected, 0);
-    }
-
-    #[test]
-    fn managed_text_drag_payload_preserves_its_mime_and_bytes() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("snippet.txt");
-        fs::write(&path, "hello from Yeet").unwrap();
-        let item = ShelfItem {
-            id: Uuid::new_v4(),
-            path,
-            name: Some("hello from Yeet".to_owned()),
-            pinned: false,
-            managed: true,
-            source_uri: None,
-            mime_type: Some("text/plain".to_owned()),
-        };
-
-        let payload = snippet_drag_payload(&item).unwrap().unwrap();
-
-        assert_eq!(payload.mime_type, "text/plain");
-        assert_eq!(payload.bytes, b"hello from Yeet");
-    }
-
-    #[test]
-    fn legacy_managed_images_still_drag_as_png() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("snippet.png");
-        fs::write(&path, b"png bytes").unwrap();
-        let item = ShelfItem {
-            id: Uuid::new_v4(),
-            path,
-            name: Some("Image snippet".to_owned()),
-            pinned: false,
-            managed: true,
-            source_uri: None,
-            mime_type: None,
-        };
-
-        let payload = snippet_drag_payload(&item).unwrap().unwrap();
-
-        assert_eq!(payload.mime_type, "image/png");
-        assert_eq!(payload.bytes, b"png bytes");
-    }
-
-    #[test]
-    fn pdf_preview_renderer_returns_and_cleans_a_generated_page() {
-        let generated = Rc::new(RefCell::new(None));
-        let generated_for_renderer = generated.clone();
-
-        let preview = render_pdf_first_page_with(Path::new("document.pdf"), move |_, base| {
-            let output = base.with_extension("png");
-            fs::write(&output, b"preview")?;
-            *generated_for_renderer.borrow_mut() = Some(output);
-            Ok(true)
-        })
-        .unwrap();
-
-        assert_eq!(generated.borrow().as_ref(), Some(&preview));
-        assert!(preview.is_file());
-        cleanup_preview_file(&preview);
-        assert!(!preview.exists());
-    }
-
-    #[test]
-    fn failed_pdf_preview_removes_partial_output() {
-        let generated = Rc::new(RefCell::new(None));
-        let generated_for_renderer = generated.clone();
-
-        let result = render_pdf_first_page_with(Path::new("document.pdf"), move |_, base| {
-            let output = base.with_extension("png");
-            fs::write(&output, b"partial preview")?;
-            *generated_for_renderer.borrow_mut() = Some(output);
-            Ok(false)
-        });
-
-        assert!(result.is_err());
-        assert!(!generated.borrow().as_ref().unwrap().exists());
-    }
-
-    #[test]
-    fn unavailable_pdf_renderer_is_reported_for_default_app_fallback() {
-        let result = render_pdf_first_page_with(Path::new("DOCUMENT.PDF"), |_, _| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "pdftoppm missing",
-            ))
-        });
-
-        assert!(is_pdf(Path::new("DOCUMENT.PDF")));
-        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 }

@@ -48,12 +48,12 @@ pub enum DragOffer {
 }
 
 impl DragOffer {
-    pub fn for_items(pinned: impl IntoIterator<Item = bool>) -> Self {
+    pub fn for_items(pinned: impl IntoIterator<Item = bool>, allow_move: bool) -> Self {
         let mut pinned = pinned.into_iter();
         let Some(first) = pinned.next() else {
             return Self::CopyOnly;
         };
-        if first || pinned.any(|pinned| pinned) {
+        if !allow_move || first || pinned.any(|pinned| pinned) {
             Self::CopyOnly
         } else {
             Self::CopyAndMove
@@ -100,11 +100,25 @@ mod tests {
     }
 
     #[test]
-    fn pinned_items_make_the_whole_drag_copy_only() {
-        assert_eq!(DragOffer::for_items([]), DragOffer::CopyOnly);
-        assert_eq!(DragOffer::for_items([false, false]), DragOffer::CopyAndMove);
+    fn moving_requires_permission_for_the_whole_drag() {
+        assert_eq!(DragOffer::for_items([false], false), DragOffer::CopyOnly);
         assert_eq!(
-            DragOffer::for_items([false, true, false]),
+            DragOffer::for_items([false, false], false),
+            DragOffer::CopyOnly
+        );
+        assert_eq!(DragOffer::for_items([false], true), DragOffer::CopyAndMove);
+        assert_eq!(
+            DragOffer::for_items([false, false], true),
+            DragOffer::CopyAndMove
+        );
+    }
+
+    #[test]
+    fn pinned_items_make_the_whole_drag_copy_only_even_with_shift() {
+        assert_eq!(DragOffer::for_items([], true), DragOffer::CopyOnly);
+        assert_eq!(DragOffer::for_items([true], true), DragOffer::CopyOnly);
+        assert_eq!(
+            DragOffer::for_items([false, true, false], true),
             DragOffer::CopyOnly
         );
     }

@@ -46,6 +46,14 @@ pub struct AddReport {
 }
 
 impl AddReport {
+    fn duplicate(item: &ShelfItem) -> Self {
+        Self {
+            duplicates: vec![item.path.clone()],
+            duplicate_ids: vec![item.id],
+            ..Self::default()
+        }
+    }
+
     /// A report for a single managed item that either was or was not added.
     pub fn for_added(added: bool) -> Self {
         Self {
@@ -75,6 +83,17 @@ impl AddReport {
 pub struct ShelfModel {
     items: Vec<ShelfItem>,
     state_path: Option<PathBuf>,
+}
+
+/// A single removal, including the original shelf order. Keep the backing
+/// files alive while a drop recipient may still be opening them.
+#[derive(Debug)]
+pub struct RemovedItems(Vec<(usize, ShelfItem)>);
+
+impl RemovedItems {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 impl ShelfModel {
@@ -200,8 +219,11 @@ impl ShelfModel {
             report.added_ids.push(id);
         }
 
-        if report.added > 0 {
-            self.save()?;
+        if report.added > 0
+            && let Err(error) = self.save()
+        {
+            self.items.drain(..report.added);
+            return Err(error);
         }
         Ok(report)
     }
@@ -220,6 +242,81 @@ impl ShelfModel {
         self.items.remove(index);
         self.save()?;
         Ok(Some(item))
+    }
+
+    /// Detach one user action and persist it in one write. Unlike explicit
+    /// deletion, neither a drag acknowledgement nor an undoable removal means
+    /// that the snippet file can be unlinked yet.
+    pub fn detach(&mut self, matches: impl Fn(&ShelfItem) -> bool) -> io::Result<RemovedItems> {
+        let mut removed = Vec::new();
+        let mut index = 0;
+        self.items.retain(|item| {
+            let take = matches(item);
+            if take {
+                removed.push((index, item.clone()));
+            }
+            index += 1;
+            !take
+        });
+        if !removed.is_empty()
+            && let Err(error) = self.save()
+        {
+            for (index, item) in removed {
+                self.items.insert(index, item);
+            }
+            return Err(error);
+        }
+        Ok(RemovedItems(removed))
+    }
+
+    /// Restore references only. Never move a file back from its destination
+    /// or recreate a missing original. Leave missing paths in the same undo
+    /// entry so the user can undo a move in Files and try again.
+    pub fn restore(
+        &mut self,
+        removed: &mut RemovedItems,
+        deduplicate: bool,
+    ) -> io::Result<Vec<Uuid>> {
+        let mut restored = Vec::new();
+        let mut pending = Vec::new();
+        let mut ids: HashSet<_> = self.items.iter().map(|item| item.id).collect();
+        let mut paths: HashSet<_> = self
+            .items
+            .iter()
+            .map(|item| comparison_path(&item.path))
+            .collect();
+        for (index, item) in &removed.0 {
+            if !item.path.exists() {
+                pending.push((*index, item.clone()));
+                continue;
+            }
+            if !ids.insert(item.id) || (deduplicate && !paths.insert(comparison_path(&item.path))) {
+                continue;
+            }
+            let position = index.saturating_sub(pending.len()).min(self.items.len());
+            self.items.insert(position, item.clone());
+            restored.push(item.id);
+        }
+        if !restored.is_empty()
+            && let Err(error) = self.save()
+        {
+            self.items.retain(|item| !restored.contains(&item.id));
+            return Err(error);
+        }
+        removed.0 = pending;
+        Ok(restored)
+    }
+
+    pub fn discard(&self, removed: RemovedItems) {
+        for (_, item) in removed.0 {
+            if item.managed
+                && !self.items.iter().any(|live| live.path == item.path)
+                && let Err(error) = fs::remove_file(&item.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("yeet: could not remove snippet: {error}");
+            }
+        }
     }
 
     pub fn remove_after_drop(&mut self, indices: &[usize]) -> io::Result<usize> {
@@ -282,32 +379,29 @@ impl ShelfModel {
     }
 
     pub fn add_text(&mut self, text: &str) -> io::Result<bool> {
-        if text.trim().is_empty() {
-            return Ok(false);
+        Ok(self.add_text_report(text, false)?.added > 0)
+    }
+
+    /// Only use the short display name as a fast filter. Two selections
+    /// starting with the same line can still have different contents.
+    pub fn add_text_report(&mut self, text: &str, deduplicate: bool) -> io::Result<AddReport> {
+        let Some(first) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+            return Ok(AddReport::default());
+        };
+        let name: String = first.chars().take(64).collect();
+        if deduplicate
+            && let Some(item) = self.items.iter().find(|item| {
+                item.managed
+                    && item.mime_type.as_deref() == Some("text/plain")
+                    && item.name.as_ref() == Some(&name)
+                    && fs::read(&item.path).is_ok_and(|contents| contents == text.as_bytes())
+            })
+        {
+            return Ok(AddReport::duplicate(item));
         }
-        let path = self
-            .snippets_dir()?
-            .join(format!("snippet-{}.txt", Uuid::new_v4()));
+        let path = self.managed_path("txt")?;
         fs::write(&path, text)?;
-        let name = text
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .map(|line| line.trim().chars().take(64).collect())
-            .unwrap_or_else(|| "Text snippet".to_owned());
-        self.items.insert(
-            0,
-            ShelfItem {
-                id: Uuid::new_v4(),
-                path,
-                name: Some(name),
-                pinned: false,
-                managed: true,
-                source_uri: None,
-                mime_type: Some("text/plain".to_owned()),
-            },
-        );
-        self.save()?;
-        Ok(true)
+        self.record_snippet(path, name, Some("text/plain".into()), None)
     }
 
     pub fn managed_path(&self, extension: &str) -> io::Result<PathBuf> {
@@ -348,20 +442,39 @@ impl ShelfModel {
         if !path.exists() {
             return Ok(false);
         }
+        self.record_snippet(path, name, mime_type, None)
+            .map(|_| true)
+    }
+
+    fn record_snippet(
+        &mut self,
+        path: PathBuf,
+        name: String,
+        mime_type: Option<String>,
+        source_uri: Option<String>,
+    ) -> io::Result<AddReport> {
+        let id = Uuid::new_v4();
         self.items.insert(
             0,
             ShelfItem {
-                id: Uuid::new_v4(),
+                id,
                 path,
                 name: Some(name),
                 pinned: false,
                 managed: true,
-                source_uri: None,
+                source_uri,
                 mime_type,
             },
         );
-        self.save()?;
-        Ok(true)
+        if let Err(error) = self.save() {
+            self.items.remove(0);
+            return Err(error);
+        }
+        Ok(AddReport {
+            added: 1,
+            added_ids: vec![id],
+            ..AddReport::default()
+        })
     }
 
     pub fn add_remote_uri(&mut self, uri: &str) -> io::Result<bool> {
@@ -387,34 +500,12 @@ impl ShelfModel {
         if deduplicate_items
             && let Some(item) = self.items.iter().find(|item| remote_uri_matches(item, uri))
         {
-            return Ok(AddReport {
-                duplicates: vec![item.path.clone()],
-                duplicate_ids: vec![item.id],
-                ..AddReport::default()
-            });
+            return Ok(AddReport::duplicate(item));
         }
         let path = self.managed_path("url")?;
         fs::write(&path, format!("[InternetShortcut]\nURL={uri}\n"))?;
         let name = uri.chars().take(80).collect();
-        let id = Uuid::new_v4();
-        self.items.insert(
-            0,
-            ShelfItem {
-                id,
-                path,
-                name: Some(name),
-                pinned: false,
-                managed: true,
-                source_uri: Some(uri.to_owned()),
-                mime_type: None,
-            },
-        );
-        self.save()?;
-        Ok(AddReport {
-            added: 1,
-            added_ids: vec![id],
-            ..AddReport::default()
-        })
+        self.record_snippet(path, name, None, Some(uri.to_owned()))
     }
 
     pub fn toggle_pinned(&mut self, index: usize) -> io::Result<bool> {
@@ -422,7 +513,10 @@ impl ShelfModel {
             return Ok(false);
         };
         item.pinned = !item.pinned;
-        self.save()?;
+        if let Err(error) = self.save() {
+            self.items[index].pinned = !self.items[index].pinned;
+            return Err(error);
+        }
         Ok(true)
     }
 
@@ -701,6 +795,126 @@ mod tests {
 
         assert_eq!(model.items().len(), 2);
         assert_ne!(model.items()[0].id, model.items()[1].id);
+    }
+
+    #[test]
+    fn text_deduplication_compares_the_entire_selection_and_respects_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut model = ShelfModel::empty(directory.path().join("shelf.json"));
+        let text = "  日程\n  café 🍵\n";
+        let first = model.add_text_report(text, true).unwrap();
+        let duplicate = model.add_text_report(text, true).unwrap();
+        assert_eq!(duplicate.duplicate_ids, first.added_ids);
+        assert_eq!(
+            model.add_text_report("日程\n他の段落", true).unwrap().added,
+            1
+        );
+        assert_eq!(model.add_text_report(text, false).unwrap().added, 1);
+        assert_eq!(model.add_text_report("  \n", true).unwrap().added, 0);
+        assert_eq!(model.items().len(), 3);
+        assert_eq!(fs::read_to_string(&model.items()[0].path).unwrap(), text);
+    }
+
+    #[test]
+    fn removed_items_are_readable_until_expiry_and_undo_restores_order_and_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("shelf.json");
+        let original = directory.path().join("original");
+        fs::write(&original, "keep").unwrap();
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_text("handoff").unwrap();
+        model.add_text("pinned").unwrap();
+        model.toggle_pinned(0).unwrap();
+        model.add_paths([original.clone()]).unwrap();
+        let before = model.items().to_vec();
+        let mut removed = model.detach(|item| !item.pinned).unwrap();
+        assert_eq!(
+            ShelfModel::load(state.clone()).unwrap().items(),
+            &before[1..2]
+        );
+        assert_eq!(fs::read_to_string(&before[2].path).unwrap(), "handoff");
+        assert_eq!(
+            model.restore(&mut removed, true).unwrap(),
+            [before[0].id, before[2].id]
+        );
+        assert_eq!(ShelfModel::load(state).unwrap().items(), before);
+        model.discard(removed);
+        assert!(before[2].path.exists());
+        let removed = model.detach(|item| !item.pinned).unwrap();
+        model.discard(removed);
+        assert!(!before[2].path.exists());
+        assert!(before[1].path.exists());
+        assert_eq!(fs::read_to_string(original).unwrap(), "keep");
+    }
+
+    #[test]
+    fn undo_does_not_recreate_moved_files_or_duplicate_live_references() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("original");
+        let moved = directory.path().join("moved");
+        fs::write(&path, "keep").unwrap();
+        let mut model = ShelfModel::in_memory();
+        model.add_paths([path.clone()]).unwrap();
+        let mut removed = model.detach(|_| true).unwrap();
+        fs::rename(&path, &moved).unwrap();
+        assert!(model.restore(&mut removed, true).unwrap().is_empty());
+        assert!(!removed.is_empty());
+        assert!(!path.exists());
+        fs::rename(moved, &path).unwrap();
+        model.add_paths([path.clone()]).unwrap();
+        assert!(model.restore(&mut removed, true).unwrap().is_empty());
+        assert!(removed.is_empty());
+        let mut removed = model.detach(|_| true).unwrap();
+        model.add_paths([path]).unwrap();
+        assert_eq!(model.restore(&mut removed, false).unwrap().len(), 1);
+        assert_eq!(model.items().len(), 2);
+    }
+
+    #[test]
+    fn partial_undo_can_retry_only_the_missing_originals_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["four", "three", "two", "one"].map(|p| dir.path().join(p));
+        for file in &files {
+            fs::write(file, "keep").unwrap();
+        }
+        let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+        model.add_paths(files).unwrap();
+        model.toggle_pinned(2).unwrap();
+        let before = model.items().to_vec();
+        let mut removed = model.detach(|item| !item.pinned).unwrap();
+        let moved = dir.path().join("moved");
+        fs::rename(&before[0].path, &moved).unwrap();
+        assert_eq!(
+            model.restore(&mut removed, true).unwrap(),
+            [before[1].id, before[3].id]
+        );
+        assert_eq!(model.items(), &before[1..]);
+        assert!(!removed.is_empty());
+        fs::rename(moved, &before[0].path).unwrap();
+        assert_eq!(model.restore(&mut removed, true).unwrap(), [before[0].id]);
+        assert!(removed.is_empty());
+        assert_eq!(model.items(), before);
+    }
+
+    #[test]
+    fn undoable_edits_roll_back_when_the_shelf_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+        model.add_text("one").unwrap();
+        model.add_text("two").unwrap();
+        let before = model.items().to_vec();
+        model.state_path = Some(dir.path().to_path_buf());
+        assert!(model.toggle_pinned(0).is_err());
+        assert!(model.add_paths([dir.path().to_owned()]).is_err());
+        assert!(model.detach(|_| true).is_err());
+        assert_eq!(model.items(), before);
+        model.state_path = None;
+        let mut removed = model.detach(|_| true).unwrap();
+        model.state_path = Some(dir.path().to_owned());
+        assert!(model.restore(&mut removed, true).is_err());
+        assert!(!removed.is_empty());
+        assert!(model.is_empty());
+        assert!(before.iter().all(|item| item.path.exists()));
     }
 
     #[test]

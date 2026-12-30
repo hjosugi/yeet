@@ -13,33 +13,37 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const APP_ID = 'io.github.hjosugi.Yeet';
 const EDGE_TITLE = 'Yeet edge';
-// Matches the strip width Yeet asks for; the shelf keeps a small gap so it
-// reads as floating rather than glued to the bezel.
+// Leave a small gap between the shelf and the screen edge.
 const SHELF_MARGIN = 8;
 
 export default class YeetShelfExtension extends Extension {
     enable() {
-        this._handlers = [];
         this._pending = new Map();
+        this._focusId = 0;
 
-        this._connect(global.display, 'window-created', (_display, window) =>
+        this._created = global.display.connect('window-created', (_display, window) =>
             this._track(window));
         // A shelf can already exist when the extension is enabled mid-session.
-        for (const actor of global.get_window_actors())
-            this._track(actor.meta_window);
+        for (const actor of global.get_window_actors()) {
+            if (actor.mapped)
+                this._apply(actor.meta_window);
+            else if (actor.meta_window)
+                this._track(actor.meta_window);
+        }
     }
 
     disable() {
-        for (const [object, id] of this._handlers)
-            object.disconnect(id);
-        this._handlers = [];
-        for (const [window, id] of this._pending)
-            window.disconnect(id);
-        this._pending.clear();
+        global.display.disconnect(this._created);
+        if (this._focusId)
+            GLib.Source.remove(this._focusId);
+        for (const window of this._pending.keys())
+            this._untrack(window);
     }
 
-    _connect(object, signal, callback) {
-        this._handlers.push([object, object.connect(signal, callback)]);
+    _untrack(window) {
+        for (const id of this._pending.get(window))
+            window.disconnect(id);
+        this._pending.delete(window);
     }
 
     _isYeet(window) {
@@ -48,36 +52,84 @@ export default class YeetShelfExtension extends Extension {
         if (window.get_gtk_application_id() === APP_ID)
             return true;
         const wmClass = window.get_wm_class() ?? '';
-        return wmClass.toLowerCase().startsWith('io.github.hjosugi.yeet');
+        return wmClass.toLowerCase() === APP_ID.toLowerCase();
     }
 
-    // Placement needs the window's real frame, which does not exist until it
-    // has been laid out. `shown` fires once that is true.
+    // At window-created a Wayland client may not have supplied either its
+    // identity or its frame. Wait for both, even for an apparently unrelated
+    // window, and forget windows destroyed before their first map.
     _track(window) {
-        if (!this._isYeet(window) || this._pending.has(window))
+        if (this._pending.has(window))
             return;
-        if (window.get_frame_rect().width > 0) {
+        const previous = global.display.focus_window;
+        const shown = window.connect('shown', () => {
+            this._untrack(window);
             this._apply(window);
-            return;
-        }
-        const id = window.connect('shown', () => {
-            window.disconnect(id);
-            this._pending.delete(window);
-            this._apply(window);
+            // Rebuilding a strip after a monitor or settings change can
+            // give this invisible window keyboard focus. Never override
+            // a subsequent focus change by the user.
+            if (window.get_title() === EDGE_TITLE && this._isYeet(window) &&
+                previous && previous !== window && previous.get_title() !== EDGE_TITLE) {
+                if (this._focusId)
+                    GLib.Source.remove(this._focusId);
+                this._focusId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    this._focusId = 0;
+                    if (global.display.focus_window === window &&
+                        previous.get_compositor_private()?.mapped &&
+                        previous.showing_on_its_workspace())
+                        previous.activate(global.get_current_time());
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
         });
-        this._pending.set(window, id);
+        const unmanaged = window.connect('unmanaged', () => this._untrack(window));
+        this._pending.set(window, [shown, unmanaged]);
     }
 
     _apply(window) {
+        if (!window)
+            return;
+        // Mutter centers previews and dialogs on their parent. At either
+        // screen edge that can put the close button outside the work area.
+        const parent = window.get_transient_for();
+        if (parent) {
+            if (this._isYeet(parent) && parent.get_pid() === window.get_pid()) {
+                const area = parent.get_work_area_for_monitor(parent.get_monitor());
+                const frame = window.get_frame_rect();
+                const x = Math.max(area.x, Math.min(frame.x, area.x + area.width - frame.width));
+                const y = Math.max(area.y, Math.min(frame.y, area.y + area.height - frame.height));
+                if (x !== frame.x || y !== frame.y)
+                    window.move_frame(false, x, y);
+            }
+            return;
+        }
+        if (!this._isYeet(window))
+            return;
         window.make_above();
         window.stick();
 
+        // Moving the strip or changing the monitor scale recreates it
+        // while the shelf stays mapped. Recompute the gap in logical
+        // coordinates so repeated scale changes don't shift the shelf.
+        const edge = this._preferredEdge();
+        if (window.get_title() === EDGE_TITLE) {
+            for (const actor of global.get_window_actors()) {
+                const other = actor.meta_window;
+                if (actor.mapped && other !== window && this._isYeet(other) &&
+                    other.get_title() === 'Yeet')
+                    this._place(other, edge);
+            }
+        }
+        this._place(window, edge);
+    }
+
+    _place(window, edge) {
         const monitor = window.get_monitor();
         // The work area excludes the top bar and dock, so the shelf lands
         // beside them rather than underneath.
         const area = window.get_work_area_for_monitor(monitor);
         const frame = window.get_frame_rect();
-        const onRight = this._preferredEdge() !== 'left';
+        const onRight = edge !== 'left';
 
         if (window.get_title() === EDGE_TITLE) {
             const width = Math.max(frame.width, 1);
@@ -96,7 +148,7 @@ export default class YeetShelfExtension extends Extension {
     // reading it falls back to the application's default rather than failing.
     _preferredEdge() {
         const path = GLib.build_filenamev([
-            GLib.get_user_config_dir(), 'Yeet', 'settings.json',
+            GLib.get_user_config_dir(), 'yeet', 'settings.json',
         ]);
         try {
             const [ok, contents] = Gio.File.new_for_path(path).load_contents(null);

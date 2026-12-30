@@ -1,0 +1,304 @@
+//! A single preview window layout for images, PDFs and text snippets.
+
+use super::{Ui, open_path};
+use gtk::prelude::*;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+use yeet::i18n::tr;
+
+impl Ui {
+    pub(super) fn preview_path(&self, path: &Path) {
+        if !path.exists() {
+            self.report_missing(path);
+            return;
+        }
+        let item = self
+            .model
+            .borrow()
+            .items()
+            .iter()
+            .find(|item| item.path == path)
+            .cloned();
+        let title = item
+            .as_ref()
+            .map(|item| item.display_name())
+            .unwrap_or_else(|| tr("preview").into());
+        let window = gtk::Window::builder()
+            .title(&title)
+            .default_width(720)
+            .default_height(520)
+            .transient_for(&self.shelf)
+            .build();
+        if is_image(path) {
+            window.set_child(Some(&picture(path, "Image preview")));
+        } else if is_pdf(path) {
+            match render_pdf_first_page(path) {
+                Ok(preview) => {
+                    window.set_child(Some(&picture(&preview, "PDF first-page preview")));
+                    window.connect_destroy(move |_| cleanup_preview_file(&preview));
+                }
+                Err(error) => {
+                    eprintln!(
+                        "yeet: PDF preview unavailable for {}: {error}",
+                        path.display()
+                    );
+                    open_path(path);
+                    return;
+                }
+            }
+        } else if is_text(path) {
+            let text = match item.and_then(|item| item.source_uri) {
+                Some(uri) => uri,
+                None => match read_preview(path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        self.show_message(tr("preview_failed"), &error.to_string());
+                        return;
+                    }
+                },
+            };
+            let view = gtk::TextView::new();
+            view.set_editable(false);
+            view.set_cursor_visible(false);
+            view.set_wrap_mode(gtk::WrapMode::WordChar);
+            view.buffer().set_text(&text);
+            view.update_property(&[
+                gtk::accessible::Property::Label("Text preview"),
+                gtk::accessible::Property::ReadOnly(true),
+                gtk::accessible::Property::MultiLine(true),
+            ]);
+            let scroll = gtk::ScrolledWindow::builder().child(&view).build();
+            window.set_child(Some(&scroll));
+        } else {
+            open_path(path);
+            return;
+        }
+        configure_preview_window(&window);
+        window.present();
+    }
+}
+
+fn picture(path: &Path, label: &str) -> gtk::Picture {
+    let picture = gtk::Picture::for_filename(path);
+    picture.set_can_shrink(true);
+    picture.set_content_fit(gtk::ContentFit::Contain);
+    picture.update_property(&[gtk::accessible::Property::Label(label)]);
+    picture
+}
+
+const TEXT_LIMIT: usize = 256 * 1024;
+
+fn read_preview(path: &Path) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take((TEXT_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > TEXT_LIMIT;
+    bytes.truncate(TEXT_LIMIT);
+    let mut text = String::from_utf8_lossy(&bytes).replace('\0', "�");
+    if truncated {
+        text.push_str("\n\n");
+        text.push_str(tr("preview_truncated"));
+    }
+    Ok(text)
+}
+
+fn configure_preview_window(window: &gtk::Window) {
+    window.set_accessible_role(gtk::AccessibleRole::Dialog);
+    window.update_property(&[
+        gtk::accessible::Property::Label("Item preview"),
+        gtk::accessible::Property::Description("Press Escape to close the preview."),
+        gtk::accessible::Property::KeyShortcuts("Escape"),
+    ]);
+    super::close_on_escape(window);
+}
+
+pub(super) fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "svg"
+            )
+        })
+}
+
+pub(super) fn is_text(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "txt"
+                    | "md"
+                    | "json"
+                    | "toml"
+                    | "yaml"
+                    | "yml"
+                    | "rs"
+                    | "py"
+                    | "go"
+                    | "c"
+                    | "h"
+                    | "cpp"
+                    | "js"
+                    | "ts"
+                    | "css"
+                    | "html"
+                    | "log"
+                    | "url"
+            )
+        })
+}
+
+pub(super) fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+fn render_pdf_first_page(path: &Path) -> std::io::Result<PathBuf> {
+    render_pdf_first_page_with(path, |path, base| {
+        let mut renderer = std::process::Command::new("pdftoppm");
+        renderer
+            .args([
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-singlefile",
+                "-scale-to",
+                "1400",
+                "-png",
+            ])
+            .arg(path)
+            .arg(base);
+        hide_console_window(&mut renderer);
+        renderer.status().map(|status| status.success())
+    })
+}
+
+/// Keep a console-subsystem helper from flashing a window over the shelf.
+///
+/// Release builds of Yeet are GUI-subsystem, so Windows hands any console
+/// child it launches a brand new console — a black rectangle that appears and
+/// disappears on screen. `CREATE_NO_WINDOW` suppresses it.
+#[cfg(target_os = "windows")]
+fn hide_console_window(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_console_window(_command: &mut std::process::Command) {}
+
+fn render_pdf_first_page_with(
+    path: &Path,
+    renderer: impl FnOnce(&Path, &Path) -> std::io::Result<bool>,
+) -> std::io::Result<PathBuf> {
+    let directory = std::env::temp_dir().join("yeet/previews");
+    fs::create_dir_all(&directory)?;
+    let base = directory.join(format!("preview-{}", Uuid::new_v4()));
+    let preview = base.with_extension("png");
+    let rendered = renderer(path, &base);
+    match rendered {
+        Ok(true) if preview.is_file() => Ok(preview),
+        Ok(true) => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "PDF renderer succeeded without producing a preview image",
+        )),
+        Ok(false) => {
+            cleanup_preview_file(&preview);
+            Err(std::io::Error::other("PDF renderer exited unsuccessfully"))
+        }
+        Err(error) => {
+            cleanup_preview_file(&preview);
+            Err(error)
+        }
+    }
+}
+
+fn cleanup_preview_file(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "yeet: could not remove preview file {}: {error}",
+            path.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn text_preview_bounds_reads_and_replaces_embedded_nuls() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(
+            file.path(),
+            format!("abc\0{}", "x".repeat(TEXT_LIMIT + 123)),
+        )
+        .unwrap();
+        let preview = read_preview(file.path()).unwrap();
+        assert!(preview.starts_with("abc�"));
+        assert!(preview.ends_with(tr("preview_truncated")));
+        assert!(preview.len() < TEXT_LIMIT + 123);
+    }
+
+    #[test]
+    fn pdf_preview_renderer_returns_and_cleans_a_generated_page() {
+        let generated = Rc::new(RefCell::new(None));
+        let generated_for_renderer = generated.clone();
+
+        let preview = render_pdf_first_page_with(Path::new("document.pdf"), move |_, base| {
+            let output = base.with_extension("png");
+            fs::write(&output, b"preview")?;
+            *generated_for_renderer.borrow_mut() = Some(output);
+            Ok(true)
+        })
+        .unwrap();
+
+        assert_eq!(generated.borrow().as_ref(), Some(&preview));
+        assert!(preview.is_file());
+        cleanup_preview_file(&preview);
+        assert!(!preview.exists());
+    }
+
+    #[test]
+    fn failed_pdf_preview_removes_partial_output() {
+        let generated = Rc::new(RefCell::new(None));
+        let generated_for_renderer = generated.clone();
+
+        let result = render_pdf_first_page_with(Path::new("document.pdf"), move |_, base| {
+            let output = base.with_extension("png");
+            fs::write(&output, b"partial preview")?;
+            *generated_for_renderer.borrow_mut() = Some(output);
+            Ok(false)
+        });
+
+        assert!(result.is_err());
+        assert!(!generated.borrow().as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn unavailable_pdf_renderer_is_reported_for_default_app_fallback() {
+        let result = render_pdf_first_page_with(Path::new("DOCUMENT.PDF"), |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "pdftoppm missing",
+            ))
+        });
+
+        assert!(is_pdf(Path::new("DOCUMENT.PDF")));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+}
