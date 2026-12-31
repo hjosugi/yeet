@@ -1,6 +1,6 @@
 pkgbase = yeet-shelf-git
 	pkgdesc = Native Yoink-style drag-and-drop shelf for Wayland and Windows (git)
-	pkgver = 0.7.8.r0.g1811d0a
+	pkgver = 0.7.9.r0.g7432d00
 	pkgrel = 1
 	url = https://github.com/hjosugi/yeet
 	arch = x86_64
