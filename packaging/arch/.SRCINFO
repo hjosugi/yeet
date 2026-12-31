@@ -1,6 +1,6 @@
 pkgbase = yeet-shelf
 	pkgdesc = Native Yoink-style drag-and-drop shelf for Wayland and Windows
-	pkgver = 0.7.7
+	pkgver = 0.7.8
 	pkgrel = 1
 	url = https://github.com/hjosugi/yeet
 	arch = x86_64
@@ -10,7 +10,7 @@ pkgbase = yeet-shelf
 	depends = gtk4-layer-shell
 	provides = yeet
 	conflicts = yeet
-	source = yeet-0.7.7.tar.gz::https://github.com/hjosugi/yeet/archive/refs/tags/v0.7.7.tar.gz
-	sha256sums = 8257c93b14fd3835c860e2ab7a70c26334d74cd0843cec893fff96c159e932b1
+	source = yeet-0.7.8.tar.gz::https://github.com/hjosugi/yeet/archive/refs/tags/v0.7.8.tar.gz
+	sha256sums = a74d959ed0d1edab3ab3b3e6d65527c8793d9a13204420a7230cd36d3e935240
 
 pkgname = yeet-shelf
