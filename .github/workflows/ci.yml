@@ -39,7 +39,12 @@ jobs:
       - name: Check flake
         run: nix flake check --print-build-logs
       - name: Build default package
-        run: nix build .#default --print-build-logs
+        run: |
+          nix build .#default --print-build-logs
+          extension=yeet@hjosugi.github.io
+          for file in extension.js metadata.json; do
+            cmp "packaging/gnome-shell-extension/$extension/$file" "result/share/gnome-shell/extensions/$extension/$file"
+          done
       - name: Run default app
         run: nix run . -- --version
 

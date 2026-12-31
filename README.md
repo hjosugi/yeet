@@ -14,13 +14,13 @@ A selection with any pinned item always copies.
 
 **Keep the originals.** The shelf points to your files and folders, even
 when pinned. While running, Yeet follows renames and moves it can identify.
-If you trash a file, its row leaves the shelf. Restore it to its original
-location in your file manager, then use **Ctrl+Z** on the shelf within five
-minutes. Text and images dropped as snippets have their own stored content.
+If you trash a file, its row leaves the shelf. Within five minutes, put it
+back in its original location and click **Restore to shelf** to recover the
+row and its pin. Text and images dropped as snippets have their own stored content.
 
 Removed something by mistake, or cancelled a conflict dialog in Files?
-Reopen the shelf with `yeet --toggle` if it hid, then press **Ctrl+Z** within
-five minutes. This restores shelf entries while Yeet is running. If you
+Click **Undo** on the shelf. If it hid, reopen it with `yeet --toggle` and
+press **Ctrl+Z** within five minutes. Keep Yeet running until then. If you
 used Shift to move the original, undo that move in the destination app first.
 
 On GNOME, [update the optional Shell extension](docs/gnome.md#the-gnome-shell-extension)
@@ -89,7 +89,8 @@ environments.
    shelf. Your mouse is free; go find the destination window/workspace.
 3. **Release** — drag items (individually, multi-selected, or as a whole
    stack) out of the shelf into any app.
-4. **Vanish** — when the last item leaves the shelf, it hides itself. A shelf
+4. **Vanish** — when the last item leaves, the shelf shows **Undo** for
+   five seconds before hiding. A shelf
    that came out for a drag and was not used goes away with the drag.
 
 ### Show while dragging

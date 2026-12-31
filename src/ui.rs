@@ -159,7 +159,8 @@ impl Ui {
         let count = gtk::Label::new(Some("0"));
 
         count.set_hexpand(true);
-        count.set_halign(gtk::Align::Start);
+        count.set_wrap(true);
+        count.set_xalign(0.0);
         count.set_accessible_role(gtk::AccessibleRole::Status);
         count.update_property(&[gtk::accessible::Property::Label("0 items on the shelf")]);
         let hide = gtk::Button::from_icon_name("window-minimize-symbolic");
@@ -200,6 +201,8 @@ impl Ui {
         list.set_placeholder(Some(&empty));
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
+            // Two normal rows, or one two-line name at double text scale.
+            .min_content_height(104)
             .vexpand(true)
             .child(&list)
             .build();
@@ -244,7 +247,7 @@ impl Ui {
         preferences.add_css_class("flat");
         preferences.set_tooltip_text(Some(tr("settings")));
         set_button_accessibility(&preferences, tr("settings"), "");
-        let undo = gtk::Button::from_icon_name("edit-undo-symbolic");
+        let undo = gtk::Button::with_label(tr("undo"));
         undo.add_css_class("flat");
         undo.set_visible(false);
         undo.set_tooltip_text(Some(tr("restore_items")));
@@ -743,10 +746,10 @@ impl Ui {
                 .filter_map(|row| model.items().get(row.index() as usize).map(|item| item.id)),
         );
         let total = model.items().len();
-        self.count.set_text(&if selected.len() > 1 {
-            format!("{}/{total}", selected.len())
-        } else {
+        self.count.set_text(&if selected.is_empty() || total == 1 {
             total.to_string()
+        } else {
+            format!("{}/\u{200b}{total}", selected.len())
         });
         update_selection_accessibility(&self.list);
     }
@@ -1203,6 +1206,7 @@ impl Ui {
             gtk::accessible::Property::Description(tr("shelf_items_help")),
         ]);
         self.drag_all.set_text(tr("drag_all"));
+        self.undo_button.set_label(tr("undo"));
         self.update_recovery();
         self.empty
             .update_property(&[gtk::accessible::Property::Label(tr("empty_help"))]);

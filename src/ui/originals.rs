@@ -22,6 +22,26 @@ struct Change {
     destination: Option<PathBuf>,
 }
 
+// Moving a grandparent does not produce an event in its nested directories.
+// Share watches up to the home, temporary directory or volume root.
+fn watched_folders<'a>(paths: impl IntoIterator<Item = &'a Path>) -> HashSet<&'a Path> {
+    let mut folders = HashSet::new();
+    let home = glib::home_dir();
+    let temp = glib::tmp_dir();
+    for path in paths {
+        for dir in path.ancestors().skip(1) {
+            if !folders.insert(dir)
+                || dir == home
+                || dir == temp
+                || dir.parent().and_then(Path::parent).is_none()
+            {
+                break;
+            }
+        }
+    }
+    folders
+}
+
 impl Originals {
     pub(super) fn sync(&mut self, ui: &Rc<Ui>, items: &[ShelfItem]) {
         let paths: HashSet<_> = items
@@ -35,12 +55,12 @@ impl Originals {
             .iter()
             .flat_map(|entry| entry.waiting_items().map(|i| i.path.clone()))
             .collect();
-        let folders: HashSet<_> = paths
-            .iter()
-            .copied()
-            .chain(self.recovering.iter().map(PathBuf::as_path))
-            .filter_map(Path::parent)
-            .collect();
+        let folders = watched_folders(
+            paths
+                .iter()
+                .copied()
+                .chain(self.recovering.iter().map(PathBuf::as_path)),
+        );
         self.folders.retain(|p, _| folders.contains(p.as_path()));
         self.files.retain(|p, _| {
             let keep = paths.contains(p.as_path());
@@ -49,7 +69,8 @@ impl Originals {
             }
             keep
         });
-        self.pending.retain(|p, _| paths.contains(p.as_path()));
+        self.pending
+            .retain(|p, _| paths.contains(p.as_path()) || self.recovering.contains(p));
         for folder in folders {
             if self.folders.contains_key(folder) {
                 continue;
@@ -103,9 +124,28 @@ impl Originals {
             Event::Deleted | Event::Renamed | Event::Moved | Event::MovedOut
         );
         if departed && self.folders.contains_key(&path) {
-            // The directory itself was moved or removed.
-            for file in self.files.keys().filter(|p| p.parent() == Some(&path)) {
-                self.pending.entry(file.clone()).or_default().departed = true;
+            for file in self
+                .files
+                .keys()
+                .filter(|p| *p != &path && p.starts_with(&path))
+            {
+                let change = self.pending.entry(file.clone()).or_default();
+                change.departed = true;
+                if let Some(to) = &target
+                    && let Ok(suffix) = file.strip_prefix(&path)
+                {
+                    change.destination.get_or_insert_with(|| to.join(suffix));
+                }
+            }
+        }
+        // Restoring an entire folder does not create events for its children.
+        if !self.recovering.is_empty() {
+            for dir in [Some(&path), target.as_ref()].into_iter().flatten() {
+                if self.folders.contains_key(dir) {
+                    for file in self.recovering.iter().filter(|p| p.starts_with(dir)) {
+                        self.pending.entry(file.clone()).or_default();
+                    }
+                }
             }
         }
         if let Some(to) = &target
@@ -306,6 +346,38 @@ mod tests {
         fs::rename(&path, &new).unwrap();
         tracked.changed(path.clone(), Some(new.clone()), Event::Renamed);
         assert_eq!(tracked.changes(), HashMap::from([(path, Some(new))]));
+    }
+
+    #[test]
+    fn moving_a_grandparent_affects_only_its_descendants_and_rechecks_missing_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let parent = dir.join("project");
+        let file = parent.join("draft/April/report");
+        let unrelated = dir.join("project-copy/report");
+        let missing = parent.join("draft/notes");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "send this").unwrap();
+        let mut tracked = watch(&file);
+        tracked.files.insert(unrelated.clone(), Original::default());
+        tracked.recovering.insert(missing.clone());
+        let folders = watched_folders([file.as_path(), unrelated.as_path(), missing.as_path()]);
+        assert!(folders.contains(dir.as_path()) && folders.contains(parent.as_path()));
+        let monitor = gio::File::for_path(&parent)
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+            .unwrap();
+        tracked.folders.insert(parent.clone(), monitor);
+        let archive = dir.join("archive");
+        fs::rename(&parent, &archive).unwrap();
+        tracked.changed(parent.clone(), Some(archive.clone()), Event::Renamed);
+        assert!(tracked.pending.contains_key(&missing));
+        assert_eq!(
+            tracked.changes(),
+            HashMap::from([(file, Some(archive.join("draft/April/report")))])
+        );
+        fs::rename(&archive, &parent).unwrap();
+        tracked.changed(archive, Some(parent), Event::Renamed);
+        assert!(tracked.pending.contains_key(&missing));
     }
 
     #[test]

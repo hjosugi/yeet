@@ -277,8 +277,8 @@ impl Ui {
         }
     }
 
-    // After an explicit Delete or Clear, keep Ctrl+Z routed to the shelf
-    // briefly. Accepted drops still return focus to the recipient at once.
+    // Files can ask about conflicts after it has accepted a drop. Leave a
+    // moment to notice Undo without taking focus back from the recipient.
     pub(super) fn hide_after_removal(self: &Rc<Self>) {
         self.cancel_pending_hide();
         if !self.shelf_shown.get()
@@ -304,25 +304,43 @@ impl Ui {
         {
             ids.insert(id);
         }
-        let next_focus = self.first_selected_index().unwrap_or(0);
+        self.remove_ids(&ids);
+    }
+
+    pub(super) fn remove_item(self: &Rc<Self>, id: Uuid) {
+        self.remove_ids(&HashSet::from([id]));
+    }
+
+    fn remove_ids(self: &Rc<Self>, ids: &HashSet<Uuid>) {
+        let Some(index) = self
+            .model
+            .borrow()
+            .items()
+            .iter()
+            .position(|i| ids.contains(&i.id))
+        else {
+            return;
+        };
         self.detach(|item| ids.contains(&item.id));
-        self.selected.borrow_mut().clear();
+        // The context menu, row button and Delete key should leave the
+        // same neighbour selected, even at the end of a long shelf.
+        {
+            let mut selected = self.selected.borrow_mut();
+            selected.retain(|id| !ids.contains(id));
+            let model = self.model.borrow();
+            if selected.is_empty()
+                && let Some(next) = model.items().get(index).or_else(|| model.items().last())
+            {
+                selected.insert(next.id);
+            }
+        }
         self.refresh();
-        let remaining = self.model.borrow().items().len();
-        self.focus_row(next_focus.min(remaining.saturating_sub(1)), false);
         self.hide_after_removal();
     }
 
     pub(super) fn clear_unpinned(self: &Rc<Self>) {
         self.detach(|item| !item.pinned);
         self.selected.borrow_mut().clear();
-        self.refresh();
-        self.hide_after_removal();
-    }
-
-    pub(super) fn remove_item(self: &Rc<Self>, id: Uuid) {
-        self.detach(|item| item.id == id);
-        self.selected.borrow_mut().remove(&id);
         self.refresh();
         self.hide_after_removal();
     }

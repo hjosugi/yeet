@@ -23,6 +23,19 @@ export default class YeetShelfExtension extends Extension {
 
         this._created = global.display.connect('window-created', (_display, window) =>
             this._track(window));
+        // Changing text size or moving a panel changes the work area
+        // without necessarily recreating the strip or resizing the monitor.
+        this._areas = global.display.connect('workareas-changed', () => {
+            let edge;
+            for (const actor of global.get_window_actors()) {
+                const window = actor.meta_window;
+                if (actor.mapped && this._isYeet(window) && !window.get_transient_for() &&
+                    [EDGE_TITLE, 'Yeet'].includes(window.get_title())) {
+                    edge ??= this._preferredEdge();
+                    this._place(window, edge);
+                }
+            }
+        });
         // A shelf can already exist when the extension is enabled mid-session.
         for (const actor of global.get_window_actors()) {
             if (actor.mapped)
@@ -34,6 +47,7 @@ export default class YeetShelfExtension extends Extension {
 
     disable() {
         global.display.disconnect(this._created);
+        global.display.disconnect(this._areas);
         if (this._focusId)
             GLib.Source.remove(this._focusId);
         for (const window of this._pending.keys())

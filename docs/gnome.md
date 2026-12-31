@@ -29,9 +29,14 @@ stays a native Wayland client, so it renders sharply on fractionally scaled
 monitors — XWayland windows are upscaled by the compositor and look soft at,
 for example, 150%.
 
-Starting with v0.7.7, each [release](https://github.com/hjosugi/yeet/releases)
-includes a separate zip for GNOME Shell 45–51. Updating Yeet alone leaves
-an older extension in place. Install or replace it under your own account.
+The Nix package includes the matching extension from v0.7.8. If GNOME Shell
+searches your installed profile's `share` directory and you have no older
+per-user installation, skip the zip and follow the login and enable steps
+below. A one-off `nix run` does not install the extension.
+
+For other installations, each [release](https://github.com/hjosugi/yeet/releases)
+since v0.7.7 includes a separate zip for GNOME Shell 45–51. Install or replace
+it under your own account when you update Yeet.
 
 ```sh
 version=0.7.8
@@ -61,12 +66,13 @@ switching to XWayland.
 
 ## Quick checks
 
-Use the updated app and extension together. Use disposable files on one
-filesystem and leave the test items unpinned.
+Use the updated app and extension together. Start with unpinned test
+files on one filesystem.
 
 1. Maximize Files, open the shelf with `yeet --toggle` and click back in
    Files. The shelf should stay above it at the chosen edge. Hide and
-   reopen it, then try again at your usual display scale.
+   reopen it, then try again at your usual display scale. Change the text
+   size and check that the active edge still reaches the top bar.
 2. Select a line such as “明日の予定 – café 🍵” in Firefox on Wayland. Drag
    it to the screen edge, then onto the shelf. Drag the new row into a
    text box. The whole line should appear exactly once.
@@ -74,7 +80,8 @@ filesystem and leave the test items unpinned.
    remain, whether the source directory is open or closed. Try a fresh
    folder with Shift held before you start dragging to allow a move.
    Cancel another drag with Esc. Both the original and its shelf row
-   should remain.
+   should remain. If you cancel a file conflict after Files accepts a drop,
+   click **Undo** on the shelf. If it hid, use `yeet --toggle` and Ctrl+Z.
 4. Put two test files on the shelf. Pin one, rename it in Files and check
    its new name on the shelf. Move it to the Trash. The other file should
    still be usable. Undo the deletion in Files, then press Ctrl+Z on the

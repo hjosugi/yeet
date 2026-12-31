@@ -79,6 +79,13 @@ then repeat with two monitors whose scale factors differ.
 
 ⬜ untested ・ 🟨 partially verified ・ ✅ verified interactively
 
+For **v0.7.8**, the packaged AppImage opened on two headless Sway outputs
+with XWayland unavailable and kept an edge strip on each through scale
+changes. In GNOME Shell 51.2, changing text size from 100% to 200% and
+back moved the top of the active strip from 32 to 65 and back to 32
+logical pixels on a 1500×960 virtual monitor. A Shift drag that lost a
+pinned file while the mouse was down copied the two remaining files.
+
 For **v0.7.7**, a separate headless GNOME Shell 51.2 session on Fedora 45
 ran the extension and GTK clients on native Wayland with XWayland disabled.
 On a single 3200×1800 virtual monitor at 166⅔%, dragging a folder in Files

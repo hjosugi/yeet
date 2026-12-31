@@ -11,12 +11,13 @@ use uuid::Uuid;
 use yeet::drag::{DragCompletion, DragOffer, DropEffect};
 use yeet::model::ShelfItem;
 
-fn drag_items<'a>(
+fn drag_request<'a>(
     items: &'a [ShelfItem],
     selected: &HashSet<Uuid>,
     source_id: Option<Uuid>,
-) -> Vec<&'a ShelfItem> {
-    match source_id {
+    allow_move: bool,
+) -> (Vec<&'a ShelfItem>, DragOffer) {
+    let requested: Vec<_> = match source_id {
         None => items.iter().collect(),
         Some(id) if selected.contains(&id) => items
             .iter()
@@ -27,7 +28,11 @@ fn drag_items<'a>(
             .find(|item| item.id == id)
             .into_iter()
             .collect(),
-    }
+    };
+    // A pinned original can go missing between pressing and dragging.
+    // Excluding it from the payload must not turn a promised copy into a move.
+    let offer = DragOffer::for_items(requested.iter().map(|item| item.pinned), allow_move);
+    (requested, offer)
 }
 
 fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
@@ -84,24 +89,23 @@ pub(super) fn add_drag_source(
             if let Some(index) = unselected.and_then(|id| ui.item_index(id)) {
                 ui.focus_row(index, false);
             }
-            let model = ui.model.borrow();
-            let items = drag_items(model.items(), &ui.selected.borrow(), source_id);
-            let items = ui.available_items(items);
-            if items.is_empty() {
-                return None;
-            }
             // Files can choose MOVE based on whether it already knows the
             // source folder. Only let it make that choice on an explicit Shift drag.
             let allow_move = !cfg!(target_os = "linux")
                 || source
                     .current_event_state()
                     .contains(gdk::ModifierType::SHIFT_MASK);
-            source.set_actions(
-                match DragOffer::for_items(items.iter().map(|item| item.pinned), allow_move) {
-                    DragOffer::CopyOnly => gdk::DragAction::COPY,
-                    DragOffer::CopyAndMove => gdk::DragAction::COPY | gdk::DragAction::MOVE,
-                },
-            );
+            let model = ui.model.borrow();
+            let (requested, offer) =
+                drag_request(model.items(), &ui.selected.borrow(), source_id, allow_move);
+            let items = ui.available_items(requested);
+            if items.is_empty() {
+                return None;
+            }
+            source.set_actions(match offer {
+                DragOffer::CopyOnly => gdk::DragAction::COPY,
+                DragOffer::CopyAndMove => gdk::DragAction::COPY | gdk::DragAction::MOVE,
+            });
             *active_ids.borrow_mut() = items.iter().map(|item| item.id).collect();
             ui.drag_active.set(true);
             Some(drag_content(&items))
@@ -165,7 +169,7 @@ pub(super) fn add_drag_source(
                 ui.detach(|item| !item.pinned && ids.contains(&item.id));
             }
             ui.refresh();
-            ui.hide_if_empty();
+            ui.hide_after_removal();
         });
     }
     widget.add_controller(source);
@@ -273,18 +277,45 @@ mod tests {
             .collect();
         let selected = HashSet::from([items[2].id, items[0].id]);
         assert_eq!(
-            drag_items(&items, &selected, Some(items[2].id)),
+            drag_request(&items, &selected, Some(items[2].id), false).0,
             [&items[0], &items[2]]
         );
         assert_eq!(
-            drag_items(&items, &selected, Some(items[1].id)),
+            drag_request(&items, &selected, Some(items[1].id), false).0,
             [&items[1]]
         );
         assert_eq!(
-            drag_items(&items, &selected, None),
+            drag_request(&items, &selected, None, false).0,
             items.iter().collect::<Vec<_>>()
         );
-        assert!(drag_items(&items, &selected, Some(Uuid::new_v4())).is_empty());
+        assert!(
+            drag_request(&items, &selected, Some(Uuid::new_v4()), false)
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn shift_drag_with_an_unavailable_pin_still_copies_the_remaining_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shelf = yeet::model::ShelfModel::in_memory();
+        let paths = ["pin", "a", "b"].map(|name| dir.path().join(name));
+        for path in &paths {
+            fs::write(path, "original").unwrap();
+        }
+        shelf.add_paths(paths.clone()).unwrap();
+        shelf.toggle_pinned(2).unwrap();
+        fs::remove_file(&paths[0]).unwrap();
+        let items = shelf.items();
+        let selected = items.iter().map(|i| i.id).collect();
+        for source in [None, Some(items[0].id)] {
+            let (mut requested, offer) = drag_request(items, &selected, source, true);
+            requested.retain(|item| item.is_available());
+            assert_eq!(requested, [&items[0], &items[1]]);
+            assert_eq!(offer, DragOffer::CopyOnly);
+        }
+        let (_, offer) = drag_request(items, &HashSet::new(), Some(items[0].id), true);
+        assert_eq!(offer, DragOffer::CopyAndMove);
     }
 
     #[test]

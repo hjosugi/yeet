@@ -10,18 +10,18 @@ use yeet::i18n::tr;
 
 impl Ui {
     pub(super) fn preview_path(&self, path: &Path) {
-        let Some(item) = self
-            .model
-            .borrow()
+        let model = self.model.borrow();
+        let Some(index) = model
             .items()
             .iter()
-            .find(|item| item.path == path && item.is_available())
-            .cloned()
+            .position(|item| item.path == path && item.is_available())
         else {
             self.report_missing(path);
             return;
         };
-        let title = item.display_name();
+        let title = super::rows::display_titles(model.items()).swap_remove(index);
+        let source_uri = model.items()[index].source_uri.clone();
+        drop(model);
         let window = gtk::Window::builder()
             .title(&title)
             .default_width(720)
@@ -58,7 +58,7 @@ impl Ui {
                 }
             }
         } else if is_text(path) {
-            let text = match item.source_uri {
+            let text = match source_uri {
                 Some(uri) => uri,
                 None => match read_preview(path) {
                     Ok(text) => text,

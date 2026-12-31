@@ -137,7 +137,8 @@ away by a drag ending.
   original based on what it has cached about the source directory. Starting
   with Shift held offers `Copy | Move`, leaving the final choice to the target.
   Windows offers both actions by default. A drag with any pinned item only
-  offers `Copy` on every platform.
+  offers `Copy` on every platform. Choose the action before excluding
+  missing originals, so losing a pin mid-gesture cannot enable a move.
 - A cancelled drag keeps all entries. A recipient can acknowledge a drop
   before opening the files, or cancel a conflict dialog later. Detach
   unpinned entries as one batch on acceptance. Keep their managed files
@@ -150,8 +151,9 @@ away by a drag ending.
   Firefox repeat the entire selection for every URI. File and mixed
   groups still use the file list.
 - The same recovery window applies to removing rows and clearing unpinned
-  items. After a manual removal the empty shelf keeps keyboard focus for
-  five seconds to allow immediate undo. CLI clear still takes effect immediately.
+  items. After removal or a handoff the empty shelf shows Undo for five
+  seconds. The recipient keeps focus for any conflict prompt. CLI clear
+  still takes effect immediately.
 
 ## 5. Platform strategy
 
@@ -253,8 +255,8 @@ forward their command line to the primary instance.
 
 - Model: the Rust `ShelfModel` is the single source of truth; UI mutations
   refresh the list and hide the shelf when it becomes empty.
-- Files and folders remain references. While Yeet runs, a GIO monitor per
-  parent directory reports moves and removals. On Linux an `O_PATH` handle
+- Files and folders remain references. While Yeet runs, GIO monitors shared
+  by files with common ancestors report moves and removals. On Linux an `O_PATH` handle
   can identify a local move when the destination directory is unwatched.
   Coalescing events keeps a save by atomic replacement at the original path.
   If the path disappears and the destination is unknown or in the trash,

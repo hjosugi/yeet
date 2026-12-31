@@ -215,7 +215,7 @@ impl Ui {
                 if available {
                     name.set_text(&title);
                 } else {
-                    name.set_text(&format!("{} · {title}", tr("missing_file")));
+                    name.set_text(&format!("{} · {title}", tr("missing_short")));
                 }
             }
         };
