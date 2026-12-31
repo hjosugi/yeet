@@ -89,7 +89,10 @@ pub fn output_name(monitor: &gdk::Monitor) -> Option<String> {
     #[cfg(target_os = "windows")]
     return win32::output_name(monitor);
     #[cfg(not(target_os = "windows"))]
-    monitor.connector().map(|connector| connector.to_string())
+    {
+        use gtk::prelude::MonitorExt;
+        monitor.connector().map(|connector| connector.to_string())
+    }
 }
 
 #[cfg(target_os = "windows")]
