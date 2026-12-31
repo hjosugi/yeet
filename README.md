@@ -8,8 +8,9 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.8** lets the AppImage run on native Wayland. Linux drags out of the
-shelf copy by default. Hold Shift as you start dragging to allow a move.
+**v0.7.9** keeps a file on the shelf when you rename it and immediately
+move it to another local folder on Linux. Drags out of the shelf copy
+by default on Linux. Hold Shift as you start dragging to allow a move.
 A selection with any pinned item always copies.
 
 **Keep the originals.** The shelf points to your files and folders, even
@@ -246,9 +247,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.8-linux-x86_64.AppImage
-chmod +x yeet-0.7.8-linux-x86_64.AppImage
-./yeet-0.7.8-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.9-linux-x86_64.AppImage
+chmod +x yeet-0.7.9-linux-x86_64.AppImage
+./yeet-0.7.9-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -257,9 +258,9 @@ chmod +x yeet-0.7.8-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.8-linux-x86_64
-chmod +x yeetup-0.7.8-linux-x86_64
-./yeetup-0.7.8-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.9-linux-x86_64
+chmod +x yeetup-0.7.9-linux-x86_64
+./yeetup-0.7.9-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -274,7 +275,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.8
+version=0.7.9
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

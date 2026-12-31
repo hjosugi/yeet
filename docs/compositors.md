@@ -85,6 +85,10 @@ changes. In GNOME Shell 51.2, changing text size from 100% to 200% and
 back moved the top of the active strip from 32 to 65 and back to 32
 logical pixels on a 1500×960 virtual monitor. A Shift drag that lost a
 pinned file while the mouse was down copied the two remaining files.
+On the same GNOME setup, Zen 1.28b reproduced the empty drop with
+Yeet 0.7.6. With the 0.7.8 AppImage, the selection reached the shelf
+and returned to a Zen text field in one drop, preserving all 63 UTF-8
+bytes. Firefox 162.0.2 also preserved the selection.
 
 For **v0.7.7**, a separate headless GNOME Shell 51.2 session on Fedora 45
 ran the extension and GTK clients on native Wayland with XWayland disabled.

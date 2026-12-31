@@ -32,6 +32,13 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.9" date="2026-12-31">
+      <description>
+        <p>On Linux, a file stays on the shelf when you rename it and
+        immediately move it to another local folder. The shelf keeps its
+        pin even if another file takes the old name.</p>
+      </description>
+    </release>
     <release version="0.7.8" date="2026-12-31">
       <description>
         <p>The AppImage now starts on native Wayland. Yeet follows file

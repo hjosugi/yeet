@@ -29,7 +29,7 @@ stays a native Wayland client, so it renders sharply on fractionally scaled
 monitors — XWayland windows are upscaled by the compositor and look soft at,
 for example, 150%.
 
-The Nix package includes the matching extension from v0.7.8. If GNOME Shell
+The Nix package has included the matching extension since v0.7.8. If GNOME Shell
 searches your installed profile's `share` directory and you have no older
 per-user installation, skip the zip and follow the login and enable steps
 below. A one-off `nix run` does not install the extension.
@@ -39,7 +39,7 @@ since v0.7.7 includes a separate zip for GNOME Shell 45–51. Install or replace
 it under your own account when you update Yeet.
 
 ```sh
-version=0.7.8
+version=0.7.9
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 archive="yeet-${version}-linux-gnome.shell-extension.zip"
 curl -fLO "$base/$archive"

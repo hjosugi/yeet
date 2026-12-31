@@ -8,9 +8,10 @@ Yeet は Wayland と Windows で、ファイルやフォルダー、選択した
 
 ![2つのファイルを保持したYeetシェルフ](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.8** では AppImage でも Wayland 上で直接動作します。Linux で棚から
-ドラッグすると、原本を残してコピーします。移動するときは Shift を押しながら
-ドラッグを始めます。ピン留めした項目を含む場合は常にコピーします。
+**v0.7.9** では Linux でファイルを改名した直後に同じディスクの別のフォルダーへ
+移しても、棚からそのまま使えます。棚からのドラッグは通常コピーです。
+移動するときは Shift を押しながらドラッグを始めます。
+ピン留めした項目を含む場合は常にコピーします。
 
 **原本は残しておいてください。** 棚に置いたファイルやフォルダーは、ピン留めしても
 元の場所を参照します。起動中に名前や場所が変わると、移動先を確認できた場合は
@@ -191,9 +192,9 @@ AppImageはGTK 4のruntimeを同梱しているため、他に何もインスト
 どのディストリビューションでも動きます。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.8-linux-x86_64.AppImage
-chmod +x yeet-0.7.8-linux-x86_64.AppImage
-./yeet-0.7.8-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.9-linux-x86_64.AppImage
+chmod +x yeet-0.7.9-linux-x86_64.AppImage
+./yeet-0.7.9-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup（インストール・更新・削除）
@@ -202,9 +203,9 @@ chmod +x yeet-0.7.8-linux-x86_64.AppImage
 インストールして、書き込んだファイルを記録します。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.8-linux-x86_64
-chmod +x yeetup-0.7.8-linux-x86_64
-./yeetup-0.7.8-linux-x86_64 install      # sudo不要、~/.local へ
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.9-linux-x86_64
+chmod +x yeetup-0.7.9-linux-x86_64
+./yeetup-0.7.9-linux-x86_64 install      # sudo不要、~/.local へ
 ```
 
 以降は`yeetup update`で最新リリースへ更新、`yeetup status`で状態確認、
@@ -219,7 +220,7 @@ global shortcutは動作しません。
 現在のリリースアーカイブをダウンロードし、`/usr/local` へインストールします。
 
 ```sh
-version=0.7.8
+version=0.7.9
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

@@ -41,12 +41,15 @@ pub fn build(version: &str) -> Result<()> {
         })
         .collect::<Vec<_>>();
     stage::stage(&payload, &appdir)?;
-    // The top-level icon and desktop entry are what the AppImage runtime and
-    // desktop integration read; linuxdeploy copies them from `usr` only when
-    // they are named on the command line, which is what happens below.
+    // Desktop integration uses the scalable icon. AppImage also needs
+    // a PNG for .DirIcon, which appimagetool cannot create from the SVG.
     fs::copy(
         root.join("assets/io.github.hjosugi.Yeet.svg"),
         appdir.join("io.github.hjosugi.Yeet.svg"),
+    )?;
+    fs::copy(
+        root.join("assets/icons/yeet-256.png"),
+        appdir.join(".DirIcon"),
     )?;
 
     let tools = target_dir()?.join("xtask").join("tools");

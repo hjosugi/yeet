@@ -258,6 +258,8 @@ forward their command line to the primary instance.
 - Files and folders remain references. While Yeet runs, GIO monitors shared
   by files with common ancestors report moves and removals. On Linux an `O_PATH` handle
   can identify a local move when the destination directory is unwatched.
+  Keep that handle across a successful rename and recheck the file after
+  installing the new watch. This covers a second move during the save.
   Coalescing events keeps a save by atomic replacement at the original path.
   If the path disappears and the destination is unknown or in the trash,
   the reference can be restored for five minutes after the user puts the

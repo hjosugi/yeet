@@ -187,12 +187,49 @@ impl Originals {
                 None if exists && !change.departed => Some(path.clone()),
                 _ => None,
             };
-            if exists {
+            if next.as_ref() == Some(&path) {
                 *original = Original::new(&path);
             }
             changes.insert(path, next);
         }
         changes
+    }
+
+    // Keep the open file across a successful rename. The new name can
+    // already be gone by the time the shelf has been saved. Take all the
+    // handles before inserting any, since two originals can trade names.
+    fn follow_moves<'a>(
+        &mut self,
+        changes: &'a HashMap<PathBuf, Option<PathBuf>>,
+    ) -> HashSet<&'a Path> {
+        let mut moved = Vec::new();
+        for (from, to) in changes {
+            if let Some(to) = to
+                && from != to
+                && let Some(original) = self.files.remove(from)
+            {
+                invalidate_thumbnail(to);
+                moved.push((to.as_path(), original));
+            }
+        }
+        let mut destinations = HashSet::new();
+        for (path, original) in moved {
+            self.files.insert(path.to_owned(), original);
+            destinations.insert(path);
+        }
+        destinations
+    }
+
+    // A second move can precede installation of the destination directory
+    // watch. Check identities after installing it, even if no event arrived.
+    fn recheck_moves(&mut self, moved: &HashSet<&Path>, items: &[ShelfItem]) -> bool {
+        let first = self.pending.is_empty();
+        for item in items {
+            if !item.managed && moved.contains(item.path.as_path()) && !item.is_available() {
+                self.pending.entry(item.path.clone()).or_default().departed = true;
+            }
+        }
+        first && !self.pending.is_empty()
     }
 }
 
@@ -224,10 +261,20 @@ impl Ui {
             .borrow_mut()
             .update_originals(&changes, deduplicate);
         match result {
-            Ok(removed) if removed.is_empty() => self.refresh(),
             Ok(removed) => {
-                self.remember_removal(removed, RemovalState::OriginalMissing);
+                let moved = self.originals.borrow_mut().follow_moves(&changes);
+                if !removed.is_empty() {
+                    self.remember_removal(removed, RemovalState::OriginalMissing);
+                }
                 self.refresh();
+                if !moved.is_empty()
+                    && self
+                        .originals
+                        .borrow_mut()
+                        .recheck_moves(&moved, self.model.borrow().items())
+                {
+                    self.schedule_originals_update();
+                }
             }
             Err(error) => eprintln!("yeet: could not update shelf references: {error}"),
         }
@@ -398,6 +445,68 @@ mod tests {
         fs::rename(&path, &target).unwrap();
         tracked.changed(path.clone(), Some(target), Event::MovedOut);
         assert_eq!(tracked.changes(), HashMap::from([(path, None)]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn move_after_saving_a_rename_keeps_the_original_even_when_both_names_are_reused() {
+        use yeet::model::ShelfModel;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let a = dir.join("draft");
+        let b = dir.join("revision");
+        let c = dir.join("archive/final");
+        fs::create_dir(dir.join("archive")).unwrap();
+        fs::write(&a, "original").unwrap();
+        let state = dir.join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_paths([a.clone()]).unwrap();
+        model.toggle_pinned(0).unwrap();
+        let mut expected = model.items()[0].clone();
+        let mut tracked = watch(&a);
+        fs::rename(&a, &b).unwrap();
+        fs::write(&a, "unrelated").unwrap();
+        tracked.changed(a, Some(b.clone()), Event::Renamed);
+        let changes = tracked.changes();
+        assert!(model.update_originals(&changes, true).unwrap().is_empty());
+
+        // The second move happens before the UI refresh, without an event.
+        fs::rename(&b, &c).unwrap();
+        fs::write(&b, "another file").unwrap();
+        let moved = tracked.follow_moves(&changes);
+        assert!(tracked.recheck_moves(&moved, model.items()));
+        assert!(!tracked.recheck_moves(&moved, model.items()));
+        let changes = tracked.changes();
+        assert_eq!(changes.get(&b), Some(&Some(c.clone())));
+        assert!(model.update_originals(&changes, true).unwrap().is_empty());
+        let moved = tracked.follow_moves(&changes);
+        assert!(!tracked.recheck_moves(&moved, model.items()));
+        expected.path = c;
+        assert_eq!(ShelfModel::load(state).unwrap().items(), [expected]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exchanging_names_keeps_both_handles_for_the_next_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let swap = dir.join("swap");
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        let mut tracked = watch(&a);
+        tracked.files.insert(b.clone(), Original::new(&b));
+        fs::rename(&a, &swap).unwrap();
+        fs::rename(&b, &a).unwrap();
+        fs::rename(&swap, &b).unwrap();
+        tracked.changed(a.clone(), Some(b.clone()), Event::Renamed);
+        tracked.changed(b.clone(), Some(a.clone()), Event::Renamed);
+        let changes = tracked.changes();
+        assert_eq!(tracked.follow_moves(&changes).len(), 2);
+        fs::rename(&a, &swap).unwrap();
+        assert_eq!(tracked.files[&a].destination(None), Some(swap));
+        assert_eq!(tracked.files[&b].destination(None), Some(b));
     }
 
     #[cfg(target_os = "linux")]
