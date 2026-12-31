@@ -724,14 +724,43 @@ fn remote_uri_matches(item: &ShelfItem, uri: &str) -> bool {
 
 fn normalize_existing_path(path: &Path) -> Option<PathBuf> {
     path.exists().then(|| {
-        simplified_path(fs::canonicalize(path).unwrap_or_else(|_| {
-            if path.is_absolute() {
-                path.to_owned()
-            } else {
-                std::env::current_dir().unwrap_or_default().join(path)
-            }
-        }))
+        let resolved = fs::canonicalize(path)
+            .map(simplified_path)
+            .unwrap_or_else(|_| {
+                if path.is_absolute() {
+                    path.to_owned()
+                } else {
+                    std::env::current_dir().unwrap_or_default().join(path)
+                }
+            });
+        keep_as_named(path, resolved)
     })
+}
+
+#[cfg(not(windows))]
+fn keep_as_named(_named: &Path, resolved: PathBuf) -> PathBuf {
+    resolved
+}
+
+/// Windows' `canonicalize` also follows junctions and turns `subst` and mapped
+/// drives into what they stand for. Dragging such an item off the shelf would
+/// then move something other than what was put on it.
+#[cfg(windows)]
+fn keep_as_named(named: &Path, resolved: PathBuf) -> PathBuf {
+    let Ok(named) = std::path::absolute(named).map(simplified_path) else {
+        return resolved;
+    };
+    let drive = |path: &Path| {
+        path.components()
+            .next()
+            .map(|first| first.as_os_str().to_string_lossy().to_lowercase())
+    };
+    let redirected = drive(&named) != drive(&resolved)
+        || named.ancestors().any(|part| {
+            part.symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        });
+    if redirected { named } else { resolved }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
@@ -780,7 +809,7 @@ pub fn simplified_path(path: PathBuf) -> PathBuf {
 
 #[cfg(windows)]
 fn comparison_path(path: &Path) -> PathBuf {
-    let normalized = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let normalized = normalize_existing_path(path).unwrap_or_else(|| path.to_owned());
     PathBuf::from(normalized.to_string_lossy().to_lowercase())
 }
 
@@ -1068,6 +1097,34 @@ mod tests {
         fs::write(&state, old.replace(&current, &verbatim)).unwrap();
         let loaded = ShelfModel::load(state).unwrap();
         assert_eq!(loaded.items()[0].path, model.items()[0].path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_shelved_as_itself_not_as_its_target() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = simplified_path(temporary.path().canonicalize().unwrap());
+        let target = root.join("real");
+        let link = root.join("link");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("inside.txt"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+
+        let mut shelf = ShelfModel::empty(root.join("shelf.json"));
+        shelf
+            .add_paths([link.clone(), link.join("inside.txt")])
+            .unwrap();
+        let mut stored: Vec<_> = shelf.items().iter().map(|item| item.path.clone()).collect();
+        stored.sort();
+        assert_eq!(stored, [link.clone(), link.join("inside.txt")]);
+        // The junction and the folder behind it are two different things.
+        assert_eq!(shelf.add_paths([target.clone()]).unwrap(), 1);
+        fs::remove_dir(&link).unwrap();
     }
 
     #[test]
