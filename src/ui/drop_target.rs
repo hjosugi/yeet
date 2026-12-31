@@ -11,11 +11,16 @@ use yeet::uri::{is_file_uri, is_web_uri};
 
 // Firefox on Wayland can advertise both UTF-8 spellings but send no bytes
 // for the first. Requesting a String from GTK loses the alternatives.
+#[cfg(any(not(target_os = "windows"), test))]
 const UTF8: &str = "text/plain;charset=utf-8";
+#[cfg(any(not(target_os = "windows"), test))]
 const SPACED_UTF8: &str = "text/plain; charset=utf-8";
+#[cfg(any(not(target_os = "windows"), test))]
 const PLAIN: &str = "text/plain";
+#[cfg(any(not(target_os = "windows"), test))]
 const PLAIN_TEXT_FORMATS: [&str; 3] = [UTF8, SPACED_UTF8, PLAIN];
 
+#[cfg(not(target_os = "windows"))]
 fn needs_text_fallback(drop: &gdk::Drop) -> bool {
     let formats = drop.formats();
     drop.actions().contains(gdk::DragAction::COPY)
@@ -26,6 +31,7 @@ fn needs_text_fallback(drop: &gdk::Drop) -> bool {
             || (formats.contain_mime_type(UTF8) && formats.contain_mime_type(PLAIN)))
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 async fn read_drop_text(
     formats: impl IntoIterator<Item = &'static str>,
     mut open: impl AsyncFnMut(&'static str) -> Option<gio::InputStream>,
@@ -55,6 +61,121 @@ async fn read_drop_text(
     None
 }
 
+/// GTK's Win32 drop target cannot read `CF_HDROP` or plain text, so the shelf
+/// and the edge strips register Yeet's own.
+#[cfg(target_os = "windows")]
+pub(super) fn attach_drop_target(
+    widget: &impl IsA<gtk::Window>,
+    ui: &Rc<Ui>,
+    reveal_on_enter: bool,
+    monitor: Option<gdk::Monitor>,
+) {
+    use crate::platform::win32_dnd::{DropHandler, register_drop_target};
+
+    let window: gtk::Window = widget.as_ref().clone();
+    let weak = Rc::downgrade(ui);
+    register_drop_target(
+        &window,
+        DropHandler {
+            accepts: {
+                let weak = weak.clone();
+                Box::new(move || weak.upgrade().is_some_and(|ui| !ui.drag_active.get()))
+            },
+            enter: {
+                let weak = weak.clone();
+                let window = window.downgrade();
+                let monitor = monitor.clone();
+                Box::new(move || {
+                    if let Some(window) = window.upgrade() {
+                        window.add_css_class("drop-active");
+                    }
+                    if reveal_on_enter {
+                        let weak = weak.clone();
+                        let monitor = monitor.clone();
+                        glib::idle_add_local_once(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.show(monitor.as_ref());
+                            }
+                        });
+                    }
+                })
+            },
+            leave: {
+                let window = window.downgrade();
+                Box::new(move || {
+                    if let Some(window) = window.upgrade() {
+                        window.remove_css_class("drop-active");
+                    }
+                })
+            },
+            drop: Box::new(move |incoming| {
+                let weak = weak.clone();
+                let monitor = monitor.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        receive_incoming(&ui, incoming, monitor.as_ref());
+                    }
+                });
+            }),
+        },
+    );
+}
+
+/// Put what another application handed over on the shelf.
+#[cfg(target_os = "windows")]
+pub(super) fn receive_incoming(
+    ui: &Rc<Ui>,
+    incoming: crate::platform::win32_dnd::Incoming,
+    monitor: Option<&gdk::Monitor>,
+) -> bool {
+    use crate::platform::win32_dnd::Incoming;
+
+    let payload = match incoming {
+        Incoming::Copies(staged) => return receive_copies(ui, staged, monitor),
+        Incoming::Files(paths) => DropPayload {
+            paths,
+            ..Default::default()
+        },
+        Incoming::Link(link) if is_web_uri(&link) || is_file_uri(&link) => {
+            let mut payload = DropPayload::default();
+            payload.push_uri(&link);
+            payload
+        }
+        Incoming::Link(text) | Incoming::Text(text) => {
+            return receive_drop(ui, &text.to_value(), monitor);
+        }
+        Incoming::Image(bytes) => {
+            return match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
+                Ok(texture) => receive_drop(ui, &texture.to_value(), monitor),
+                Err(error) => {
+                    eprintln!("yeet: image drop failed: {error}");
+                    false
+                }
+            };
+        }
+    };
+    let deduplicate_items = ui.settings.borrow().deduplicate_items;
+    let result = add_drop_payload(&mut ui.model.borrow_mut(), payload, deduplicate_items);
+    present_result(ui, result, monitor)
+}
+
+#[cfg(target_os = "windows")]
+fn receive_copies(ui: &Rc<Ui>, staged: Vec<PathBuf>, monitor: Option<&gdk::Monitor>) -> bool {
+    let mut report = AddReport::default();
+    let mut result = Ok(());
+    for path in &staged {
+        match ui.model.borrow_mut().add_managed_copy(path) {
+            Ok(added) => report.merge(added),
+            Err(error) => result = Err(error),
+        }
+    }
+    if let Some(staging) = staged.first().and_then(|path| path.parent()) {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+    present_result(ui, result.map(|()| report), monitor)
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(super) fn attach_drop_target(
     widget: &impl IsA<gtk::Widget>,
     ui: &Rc<Ui>,
@@ -196,6 +317,14 @@ pub(super) fn receive_drop(
     } else {
         return false;
     };
+    present_result(ui, result, monitor)
+}
+
+fn present_result(
+    ui: &Rc<Ui>,
+    result: std::io::Result<AddReport>,
+    monitor: Option<&gdk::Monitor>,
+) -> bool {
     match result {
         Ok(report) => {
             let accepted = report.added > 0 || !report.duplicate_ids.is_empty();

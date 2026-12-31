@@ -1,11 +1,24 @@
 # Windows behavior and verification
 
-Yeet uses GTK/GDK's Windows drag implementation plus native topmost tool-window
-styles from the `windows` crate. The global shelf shortcut uses `RegisterHotKey`;
-its configurable default is Ctrl+Alt+Y, and pressing the active shortcut twice
-quickly captures the clipboard. Per-user autostart uses the standard `HKCU` Run
-key and is controlled in Settings. Installer validation and code signing still
-require a real Windows release machine.
+GTK 4's Win32 backend offers other applications no file list when dragging, and
+cannot read theirs on a drop, so Yeet talks to OLE itself
+(`src/platform/win32_dnd.rs`): `SHDoDragDrop` to drag off the shelf, its own
+`IDropTarget` to receive, and the OLE clipboard. A drop may carry a file list,
+virtual files (mail attachments, files inside a ZIP folder), a link, text or an
+image. Virtual files and images are saved as copies Yeet owns. Topmost
+tool-window styles come from the `windows` crate.
+
+The global shelf shortcut uses `RegisterHotKey` on a message-only window of
+Yeet's own, because GTK does not pass thread messages on. Its configurable
+default is Ctrl+Alt+Y, and pressing the active shortcut twice quickly captures
+the clipboard. Per-user autostart uses the standard `HKCU` Run key and is
+controlled in Settings. Code signing still requires a real certificate.
+
+Shelved originals are followed by file ID, looked up once a second, instead of
+by directory monitors: a monitor holds its folder open, and Windows then refuses
+to rename, move or delete any folder above it. Files on network locations are
+not polled. A file sent to the Recycle Bin leaves the shelf and can be restored
+with the shelf's undo button after it is put back.
 
 Yeet spawns no helper process during a launch. The light/dark setting is read
 with `RegGetValueW` and the autostart entry is written with `RegSetValueExW`,
@@ -26,7 +39,8 @@ preserved on edge strips.
 
 Windows CI launches the assembled portable bundle with an isolated profile and
 clean `PATH`, adds a real file so the shelf maps, and enumerates its native
-windows. The test requires one visible shelf and one visible edge strip per
+windows. It posts `WM_HOTKEY` to the shortcut window and requires the shelf to
+hide and show. The test requires one visible shelf and one visible edge strip per
 reported monitor; it checks their dimensions and requires `WS_EX_TOPMOST` plus
 `WS_EX_TOOLWINDOW`, with `WS_EX_NOACTIVATE` on every edge. This catches missing
 runtime files and regressions in the native topmost setup before release.
@@ -47,9 +61,10 @@ suite on Windows and Linux. A cancelled drag or a drag with no accepted copy or
 move effect retains every item. An accepted effect dismisses unpinned shelf
 entries; pinned entries stay on the shelf. A drag containing any pinned entry
 offers copy only, preventing a target from moving a pinned file out from under
-its saved shelf entry. Unpinned drags offer both copy and move, and GTK's
-explicit move/delete result is treated as an accepted move even when a backend
-does not retain the selected-action flag at drag end.
+its saved shelf entry. Unpinned drags offer both copy and move. Explorer moves
+by default on the same drive and copies with Ctrl held, and a move the target
+reports only through the data object's performed effect still counts as
+accepted.
 
 Summon on drag (`summon_on_drag`, on by default) reveals the shelf as soon as a
 drag begins anywhere, rather than when the drag reaches the edge strip. Windows
@@ -84,6 +99,9 @@ Windows-target compilation and CI do not replace these runtime checks; the
 following tray, hotkey, focus, and installer checks remain real-machine work.
 
 - Explorer → edge strip → shelf works for one file, many files and a folder.
+- A file inside a ZIP folder, a mail attachment, a browser image and selected
+  text all drop onto the shelf.
+- A folder above a shelved file can still be renamed in Explorer.
 - Starting a drag in Explorer reveals the shelf without going near the strip,
   and the same holds for a browser, Office and the desktop. Repeat with
   *Show while dragging* off to confirm the strip is still the trigger.

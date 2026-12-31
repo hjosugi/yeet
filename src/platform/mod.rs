@@ -16,6 +16,8 @@ mod registry;
 // below.
 #[cfg(target_os = "windows")]
 mod win32;
+#[cfg(target_os = "windows")]
+pub mod win32_dnd;
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
@@ -82,6 +84,14 @@ pub fn supports_drag_watch() -> bool {
     xdnd::available()
 }
 
+/// What the "disabled outputs" setting matches.
+pub fn output_name(monitor: &gdk::Monitor) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return win32::output_name(monitor);
+    #[cfg(not(target_os = "windows"))]
+    monitor.connector().map(|connector| connector.to_string())
+}
+
 #[cfg(target_os = "windows")]
 pub fn supports_drag_watch() -> bool {
     true
@@ -132,7 +142,7 @@ pub fn watch_global_drags(callback: impl Fn(DragPhase) + 'static) -> Option<Drag
 }
 
 #[cfg(target_os = "windows")]
-pub use win32::DragWatch;
+pub use win32::{DragWatch, keep_dialogs_above, open_path, reveal_path};
 
 #[cfg(target_os = "windows")]
 pub fn watch_global_drags(callback: impl Fn(DragPhase) + 'static) -> Option<DragWatch> {

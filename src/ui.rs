@@ -1,5 +1,6 @@
 mod drag_source;
 mod drop_target;
+#[cfg_attr(target_os = "windows", path = "ui/originals_windows.rs")]
 mod originals;
 mod preview;
 mod removal;
@@ -9,9 +10,12 @@ use crate::platform;
 use crate::services::{DesktopAction, DesktopServices};
 use directories::ProjectDirs;
 use drag_source::{add_drag_source, copy_snippets};
-use drop_target::{attach_drop_target, receive_drop};
+use drop_target::attach_drop_target;
+#[cfg(not(target_os = "windows"))]
+use drop_target::receive_drop;
 use gio::prelude::*;
 use glib::types::StaticType;
+#[cfg(not(target_os = "windows"))]
 use glib::value::ToValue;
 use gtk::gdk;
 use gtk::prelude::*;
@@ -340,7 +344,13 @@ impl Ui {
         }
         {
             let ui = ui.clone();
-            app.connect_shutdown(move |_| ui.discard_removals());
+            app.connect_shutdown(move |_| {
+                ui.discard_removals();
+                // `Ui` is in reference cycles, so dropping it never removes the
+                // notification-area icon.
+                #[cfg(target_os = "windows")]
+                ui.desktop_services.borrow_mut().take();
+            });
         }
         {
             let ui = ui.clone();
@@ -387,6 +397,8 @@ impl Ui {
             move_handle.add_controller(press);
         }
         install_keyboard(&ui);
+        #[cfg(target_os = "windows")]
+        platform::keep_dialogs_above(ui.shelf.upcast_ref());
 
         attach_drop_target(&ui.shelf, &ui, false, None);
         if platform::uses_premapped_shelf() {
@@ -651,12 +663,12 @@ impl Ui {
                 continue;
             };
             self.watch_monitor(&monitor, app);
-            let disabled = monitor.connector().is_some_and(|connector| {
+            let disabled = platform::output_name(&monitor).is_some_and(|name| {
                 self.settings
                     .borrow()
                     .disabled_outputs
                     .iter()
-                    .any(|disabled| disabled == connector.as_str())
+                    .any(|disabled| disabled.eq_ignore_ascii_case(&name))
             });
             if !disabled {
                 wanted.push(monitor);
@@ -676,7 +688,7 @@ impl Ui {
                 .map(|monitor| {
                     let geometry = monitor.geometry();
                     EdgeStrip {
-                        connector: monitor.connector().map(|connector| connector.to_string()),
+                        connector: platform::output_name(monitor),
                         geometry: (
                             geometry.x(),
                             geometry.y(),
@@ -985,14 +997,22 @@ impl Ui {
             return;
         }
         let paths: Vec<_> = items.iter().map(|item| item.path.clone()).collect();
-        let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
-        let file_list = gdk::FileList::from_array(&files);
-        let file_provider = gdk::ContentProvider::for_value(&file_list.to_value());
         let text = paths_as_text(&paths);
-        let text_provider = gdk::ContentProvider::for_value(&text.to_value());
-        let provider = gdk::ContentProvider::new_union(&[file_provider, text_provider]);
-        if let Err(error) = display.clipboard().set_content(Some(&provider)) {
+        // Explorer pastes `CF_HDROP`, which GTK's clipboard does not offer.
+        #[cfg(target_os = "windows")]
+        if let Err(error) = platform::win32_dnd::copy_to_clipboard(&paths, Some(&text)) {
             eprintln!("yeet: copy failed: {error}");
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
+            let file_list = gdk::FileList::from_array(&files);
+            let file_provider = gdk::ContentProvider::for_value(&file_list.to_value());
+            let text_provider = gdk::ContentProvider::for_value(&text.to_value());
+            let provider = gdk::ContentProvider::new_union(&[file_provider, text_provider]);
+            if let Err(error) = display.clipboard().set_content(Some(&provider)) {
+                eprintln!("yeet: copy failed: {error}");
+            }
         }
     }
 
@@ -1226,6 +1246,24 @@ impl Ui {
         set_button_accessibility(&self.clipboard_button, tr("capture_clipboard"), &shortcut);
     }
 
+    /// Read through OLE: GTK's Win32 clipboard does not see files copied as
+    /// `CF_HDROP`, nor the marks password managers put on secrets.
+    #[cfg(target_os = "windows")]
+    fn capture_clipboard(self: &Rc<Self>) {
+        use platform::win32_dnd;
+
+        if win32_dnd::clipboard_is_private() {
+            eprintln!("yeet: clipboard capture skipped because the source marked it as sensitive");
+            return;
+        }
+        let received = win32_dnd::read_clipboard()
+            .is_some_and(|incoming| drop_target::receive_incoming(self, incoming, None));
+        if !received && self.shelf_shown.get() {
+            self.show_message(tr("clipboard_empty"), "");
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
     fn capture_clipboard(self: &Rc<Self>) {
         let Some(display) = gdk::Display::default() else {
             return;
@@ -1331,7 +1369,11 @@ impl Ui {
         });
         let disabled_outputs = gtk::Entry::new();
         disabled_outputs.set_text(&settings.disabled_outputs.join(", "));
-        disabled_outputs.set_placeholder_text(Some("DP-1, HDMI-A-1"));
+        disabled_outputs.set_placeholder_text(Some(if cfg!(target_os = "windows") {
+            "DISPLAY1, DISPLAY2"
+        } else {
+            "DP-1, HDMI-A-1"
+        }));
         let global_hotkey = gtk::Entry::new();
         global_hotkey.set_hexpand(true);
         global_hotkey.set_text(&settings.global_hotkey);
@@ -1341,7 +1383,9 @@ impl Ui {
         global_hotkey_error.set_halign(gtk::Align::Start);
         global_hotkey_error.set_wrap(true);
         global_hotkey_error.add_css_class("error");
-        global_hotkey_error.set_visible(false);
+        // A fixed-size window does not grow on Windows: keep two lines free.
+        global_hotkey_error.set_size_request(-1, 40);
+        global_hotkey_error.set_xalign(0.);
         let apply_global_hotkey = gtk::Button::with_label(tr("apply"));
         apply_global_hotkey.set_sensitive(HotkeyBinding::parse(&settings.global_hotkey).is_ok());
         let global_hotkey_control = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1354,7 +1398,6 @@ impl Ui {
             .and_then(platform::GlobalHotkey::registration_error)
         {
             global_hotkey_error.set_text(&global_hotkey_error_text(&error));
-            global_hotkey_error.set_visible(true);
         }
         if watchable {
             add_setting_row(&grid, 0, tr("summon_on_drag"), &summon_on_drag);
@@ -1521,11 +1564,9 @@ impl Ui {
                 if let Err(error) = HotkeyBinding::parse(entry.text().as_str()) {
                     apply_button.set_sensitive(false);
                     error_label.set_text(&format!("{}: {error}", tr("global_hotkey_invalid")));
-                    error_label.set_visible(true);
                 } else {
                     apply_button.set_sensitive(true);
                     error_label.set_text("");
-                    error_label.set_visible(false);
                 }
             });
 
@@ -1545,7 +1586,6 @@ impl Ui {
                     .and_then(|hotkey| hotkey.rebind(entry.text().as_str()));
                 match result {
                     Ok(normalized) => {
-                        error_label.set_visible(false);
                         error_label.set_text("");
                         if ui.settings.borrow().global_hotkey != normalized {
                             ui.settings.borrow_mut().global_hotkey = normalized.clone();
@@ -1558,7 +1598,6 @@ impl Ui {
                     }
                     Err(error) => {
                         error_label.set_text(&global_hotkey_error_text(&error));
-                        error_label.set_visible(true);
                     }
                 }
             });
@@ -1675,6 +1714,8 @@ fn add_setting_row(grid: &gtk::Grid, row: i32, text: &str, control: &impl IsA<gt
     label.set_halign(gtk::Align::Start);
     label.set_hexpand(true);
     label.set_wrap(true);
+    // Japanese wraps between any two characters, leaving one-letter columns.
+    label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
     label.set_xalign(0.);
     label.set_mnemonic_widget(Some(control));
     if control.as_ref().is::<gtk::Switch>() {
@@ -1829,7 +1870,6 @@ fn paths_as_text(paths: &[PathBuf]) -> String {
 }
 
 fn set_button_accessibility(button: &gtk::Button, label: &str, shortcuts: &str) {
-    button.set_accessible_role(gtk::AccessibleRole::Button);
     if shortcuts.is_empty() {
         button.update_property(&[gtk::accessible::Property::Label(label)]);
     } else {
@@ -1858,12 +1898,34 @@ fn update_selection_accessibility(list: &gtk::ListBox) {
 }
 
 fn open_path(path: &Path) {
-    let uri = gio::File::for_path(path).uri();
-    if let Err(error) = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE) {
+    // GIO finds no handler for a folder on Windows; the shell does.
+    #[cfg(target_os = "windows")]
+    let result = platform::open_path(path);
+    #[cfg(not(target_os = "windows"))]
+    let result = gio::AppInfo::launch_default_for_uri(
+        &gio::File::for_path(path).uri(),
+        gio::AppLaunchContext::NONE,
+    );
+    if let Err(error) = result {
         eprintln!("yeet: open failed: {error}");
     }
 }
 
+fn reveal_path(path: &Path) {
+    // Explorer can select the item itself, not only open its folder.
+    #[cfg(target_os = "windows")]
+    if path.exists() {
+        if let Err(error) = platform::reveal_path(path) {
+            eprintln!("yeet: reveal failed: {error}");
+        }
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        open_path(parent);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 fn clipboard_is_sensitive(clipboard: &gdk::Clipboard) -> bool {
     clipboard.formats().mime_types().iter().any(|mime| {
         let mime = mime.to_ascii_lowercase();

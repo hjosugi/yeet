@@ -30,5 +30,13 @@ Name: "{userdesktop}\Yeet"; Filename: "{app}\yeet.exe"; Tasks: desktopicon
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
+[Registry]
+; Settings can add this autostart entry; uninstalling must take it away.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Yeet"; Flags: dontcreatekey uninsdeletevalue
+
+[UninstallRun]
+; Yeet and its session bus stay running in the background and lock their files.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process yeet,gdbus -ErrorAction SilentlyContinue | Where-Object Path -like '{app}\*' | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "StopYeet"
+
 [Run]
 Filename: "{app}\yeet.exe"; Description: "Launch Yeet"; Flags: nowait postinstall skipifsilent

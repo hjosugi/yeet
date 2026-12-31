@@ -8,10 +8,13 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.9** keeps a file on the shelf when you rename it and immediately
-move it to another local folder on Linux. Drags out of the shelf copy
-by default on Linux. Hold Shift as you start dragging to allow a move.
-A selection with any pinned item always copies.
+**v0.7.9** fixes drag and drop on Windows: files go from the shelf to the
+desktop and Explorer, drops from Explorer and browsers arrive, and the
+Ctrl+Alt+Y shortcut responds. On Linux it keeps a file on the shelf when you
+rename it and immediately move it to another local folder. Drags out of the
+shelf copy by default on Linux; hold Shift as you start dragging to allow a
+move. On Windows, Explorer moves a file dropped on the same drive; hold Ctrl to
+copy. A selection with any pinned item always copies.
 
 **Keep the originals.** The shelf points to your files and folders, even
 when pinned. While running, Yeet follows renames and moves it can identify.
@@ -159,7 +162,7 @@ last sample and stops the timer.
 | Edge trigger | `zwlr_layer_shell_v1` via `gtk4-layer-shell` | topmost frameless OLE drop-target strip |
 | Shelf window | layer-shell overlay surface | frameless topmost tool window |
 | Global shortcut | XDG GlobalShortcuts portal, with `yeet --toggle` fallback | configurable, default Ctrl+Alt+Y via `RegisterHotKey` |
-| Drag in/out | `wl_data_device` (via GTK/GDK) | OLE (via GTK/GDK) |
+| Drag in/out | `wl_data_device` (via GTK/GDK) | native OLE drag source and drop target |
 | Tray | StatusNotifier menu | native notification-area menu |
 | GNOME integration | Optional Shell extension or XWayland | — |
 

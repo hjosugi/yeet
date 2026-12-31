@@ -203,6 +203,8 @@ impl ShelfModel {
             if item.managed {
                 return item.path.exists();
             }
+            // Shelves saved by 0.7.8 and earlier hold verbatim paths.
+            item.path = simplified_path(std::mem::take(&mut item.path));
             item.original = FileIdentity::read(&item.path);
             item.original.is_some()
         });
@@ -317,7 +319,7 @@ impl ShelfModel {
         }
         let item = self.items[index].clone();
         if item.managed
-            && let Err(error) = fs::remove_file(&item.path)
+            && let Err(error) = self.delete_managed(&item.path)
             && error.kind() != io::ErrorKind::NotFound
         {
             return Err(error);
@@ -448,7 +450,7 @@ impl ShelfModel {
         for (_, item) in removed.0 {
             if item.managed
                 && !self.items.iter().any(|live| live.path == item.path)
-                && let Err(error) = fs::remove_file(&item.path)
+                && let Err(error) = self.delete_managed(&item.path)
                 && error.kind() != io::ErrorKind::NotFound
             {
                 eprintln!("yeet: could not remove snippet: {error}");
@@ -564,6 +566,39 @@ impl ShelfModel {
         let snippets = base.join("snippets");
         fs::create_dir_all(&snippets)?;
         Ok(snippets)
+    }
+
+    /// Take ownership of a file or folder that another application handed over
+    /// as bytes. It keeps its name, in a folder of its own, so that a later
+    /// drag delivers the same name.
+    pub fn add_managed_copy(&mut self, staged: &Path) -> io::Result<AddReport> {
+        let Some(name) = staged.file_name() else {
+            return Ok(AddReport::default());
+        };
+        let folder = self.snippets_dir()?.join(Uuid::new_v4().to_string());
+        fs::create_dir(&folder)?;
+        let path = folder.join(name);
+        if fs::rename(staged, &path).is_err() {
+            // The temporary directory may be on another volume.
+            copy_tree(staged, &path)?;
+        }
+        let name = name.to_string_lossy().into_owned();
+        self.record_snippet(path, name, None, None)
+    }
+
+    /// Remove a file Yeet owns, and the folder made to keep its name.
+    fn delete_managed(&self, path: &Path) -> io::Result<()> {
+        let own_folder = path.parent().filter(|folder| {
+            folder.parent() == self.snippets_dir().ok().as_deref()
+                && folder
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| Uuid::parse_str(name).is_ok())
+        });
+        match own_folder {
+            Some(folder) => fs::remove_dir_all(folder),
+            None => fs::remove_file(path),
+        }
     }
 
     pub fn add_managed_path(&mut self, path: PathBuf, name: String) -> io::Result<bool> {
@@ -689,14 +724,58 @@ fn remote_uri_matches(item: &ShelfItem, uri: &str) -> bool {
 
 fn normalize_existing_path(path: &Path) -> Option<PathBuf> {
     path.exists().then(|| {
-        fs::canonicalize(path).unwrap_or_else(|_| {
+        simplified_path(fs::canonicalize(path).unwrap_or_else(|_| {
             if path.is_absolute() {
                 path.to_owned()
             } else {
                 std::env::current_dir().unwrap_or_default().join(path)
             }
-        })
+        }))
     })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.is_dir() {
+        return fs::copy(from, to).map(drop);
+    }
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+/// Windows' `canonicalize` answers in the verbatim `\\?\` form, which the shell
+/// and many applications reject. Return the ordinary spelling where it names
+/// the same file, and keep the verbatim one for long or unusual paths.
+#[cfg(windows)]
+pub fn simplified_path(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1..3) == Some(br":\")
+    {
+        rest.to_owned()
+    } else {
+        return path;
+    };
+    // Outside the verbatim form, Windows drops trailing dots and spaces.
+    let changes_name = plain
+        .split('\\')
+        .any(|part| part.ends_with('.') || part.ends_with(' '));
+    if changes_name || plain.encode_utf16().count() >= 260 {
+        return path;
+    }
+    PathBuf::from(plain)
+}
+
+#[cfg(not(windows))]
+pub fn simplified_path(path: PathBuf) -> PathBuf {
+    path
 }
 
 #[cfg(windows)]
@@ -738,7 +817,7 @@ mod tests {
     #[test]
     fn moved_and_missing_originals_keep_their_positions_pins_and_ids() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap();
+        let dir = simplified_path(tmp.path().canonicalize().unwrap());
         let state = dir.join("shelf.json");
         let mut model = ShelfModel::empty(state.clone());
         let a = dir.join("a");
@@ -782,7 +861,7 @@ mod tests {
     #[test]
     fn moving_onto_a_listed_path_respects_deduplication_and_keeps_the_pin() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap();
+        let dir = simplified_path(tmp.path().canonicalize().unwrap());
         let source = dir.join("source");
         let target = dir.join("target");
         for dedup in [true, false] {
@@ -946,6 +1025,74 @@ mod tests {
         fs::remove_file(file).unwrap();
         let restored = ShelfModel::load(state).unwrap();
         assert!(restored.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_paths_are_shown_in_the_form_the_shell_accepts() {
+        let plain = |path: &str| simplified_path(PathBuf::from(path));
+        assert_eq!(
+            plain(r"\\?\C:\Users\a b\x.txt"),
+            Path::new(r"C:\Users\a b\x.txt")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\x.txt"),
+            Path::new(r"\\server\share\x.txt")
+        );
+        for kept in [
+            r"\\?\Volume{0f3c}\x.txt",
+            r"\\?\C:\ends with dot.\x",
+            r"\\?\C:\trailing space \x",
+        ] {
+            assert_eq!(plain(kept), Path::new(kept));
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(plain(&long), Path::new(&long));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn added_and_reloaded_files_never_keep_the_verbatim_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.txt");
+        fs::write(&file, "x").unwrap();
+        let state = dir.path().join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_paths([file.canonicalize().unwrap()]).unwrap();
+        assert!(!model.items()[0].path.to_str().unwrap().starts_with(r"\\?\"));
+
+        // A shelf written by an older version.
+        let old = fs::read_to_string(&state).unwrap();
+        let verbatim = serde_json::to_string(&file.canonicalize().unwrap()).unwrap();
+        let current = serde_json::to_string(&model.items()[0].path).unwrap();
+        fs::write(&state, old.replace(&current, &verbatim)).unwrap();
+        let loaded = ShelfModel::load(state).unwrap();
+        assert_eq!(loaded.items()[0].path, model.items()[0].path);
+    }
+
+    #[test]
+    fn a_received_copy_keeps_its_name_and_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+        let staged = dir.path().join("見積書.pdf");
+        fs::write(&staged, "pdf").unwrap();
+        let folder = dir.path().join("photos");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("one.png"), "png").unwrap();
+
+        assert_eq!(model.add_managed_copy(&staged).unwrap().added, 1);
+        assert_eq!(model.add_managed_copy(&folder).unwrap().added, 1);
+        let mut kept: Vec<_> = model.items().iter().map(|item| item.path.clone()).collect();
+        // Files before folders, whatever order the shelf lists them in.
+        kept.sort_by_key(|path| path.is_dir());
+        assert_eq!(kept[0].file_name().unwrap(), "見積書.pdf");
+        assert_eq!(fs::read(kept[1].join("one.png")).unwrap(), b"png");
+
+        model.clear_all().unwrap();
+        for path in kept {
+            assert!(!path.parent().unwrap().exists());
+        }
+        assert!(dir.path().join("snippets").exists());
     }
 
     #[test]

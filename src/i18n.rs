@@ -36,12 +36,26 @@ fn system_language() -> Language {
         .into_iter()
         .filter_map(|key| std::env::var(key).ok())
         .find(|value| !value.is_empty())
-        .is_some_and(|value| value.to_ascii_lowercase().starts_with("ja"));
+        .map_or_else(platform_is_japanese, |value| {
+            value.to_ascii_lowercase().starts_with("ja")
+        });
     if is_japanese {
         Language::Japanese
     } else {
         Language::English
     }
+}
+
+/// Windows sets no locale variables; ask for the display language.
+#[cfg(windows)]
+fn platform_is_japanese() -> bool {
+    // The low ten bits of a LANGID are the primary language; 0x11 is Japanese.
+    unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x11 }
+}
+
+#[cfg(not(windows))]
+fn platform_is_japanese() -> bool {
+    false
 }
 
 fn english(key: &str) -> &'static str {
@@ -67,6 +81,8 @@ fn english(key: &str) -> &'static str {
         "restore_items" => "Restore to shelf (Ctrl+Z, 5 min)",
         "undo" => "Undo",
         "drag_all" => "Drag all items",
+        "tray_tooltip_one" => "Yeet — {count} item on the shelf",
+        "tray_tooltip_many" => "Yeet — {count} items on the shelf",
         "missing_file" => "The original is no longer here",
         "missing_short" => "Missing",
         "missing_hint" => "Original missing. Restore it, then press Ctrl+Z here within 5 min.",
@@ -166,6 +182,8 @@ fn japanese(key: &str) -> &'static str {
         "restore_items" => "棚に戻す (Ctrl+Z・5分以内)",
         "undo" => "戻す",
         "drag_all" => "すべてをドラッグ",
+        "tray_tooltip_one" => "Yeet — 棚に{count}件",
+        "tray_tooltip_many" => "Yeet — 棚に{count}件",
         "missing_file" => "元の場所にファイルがありません",
         "missing_short" => "原本なし",
         "missing_hint" => "原本がありません。元に戻して5分以内に棚で Ctrl+Z",
@@ -262,6 +280,8 @@ mod tests {
         "restore_items",
         "undo",
         "drag_all",
+        "tray_tooltip_one",
+        "tray_tooltip_many",
         "missing_file",
         "missing_short",
         "missing_hint",

@@ -2,7 +2,7 @@
 //! identity even if a later drop inserts a new row before this one.
 
 use super::preview::{is_image, is_pdf, is_text};
-use super::{Ui, add_drag_source, open_path, set_button_accessibility};
+use super::{Ui, add_drag_source, open_path, reveal_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -465,11 +465,7 @@ fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid) {
                 }
             });
             let item = row.path.clone();
-            action(tr("reveal")).connect_clicked(move |_| {
-                if let Some(parent) = item.parent() {
-                    open_path(parent);
-                }
-            });
+            action(tr("reveal")).connect_clicked(move |_| reveal_path(&item));
             let copy = action(tr(if row.managed {
                 "copy_content"
             } else {

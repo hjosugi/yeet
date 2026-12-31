@@ -241,11 +241,11 @@ mod backend {
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
         DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW,
-        GetWindowLongPtrW, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, MENU_ITEM_FLAGS, MF_SEPARATOR,
-        MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+        GetWindowLongPtrW, IDI_APPLICATION, LoadIconW, MENU_ITEM_FLAGS, MF_SEPARATOR, MF_STRING,
+        MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
         SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-        WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WNDCLASSW,
+        TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_APP, WM_CLOSE,
+        WM_CONTEXTMENU, WM_DESTROY, WM_NCCREATE, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW,
     };
     use windows::core::{PCWSTR, w};
     use yeet::i18n::tr;
@@ -353,8 +353,10 @@ mod backend {
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             });
             let state_ptr = (&mut *state as *mut TrayState).cast::<c_void>();
+            // A hidden top-level window, because message-only windows do not
+            // receive the broadcast that follows an Explorer restart.
             let window = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                WS_EX_TOOLWINDOW,
                 class_name,
                 w!("Yeet tray"),
                 WINDOW_STYLE::default(),
@@ -362,7 +364,7 @@ mod backend {
                 0,
                 0,
                 0,
-                Some(HWND_MESSAGE),
+                None,
                 None,
                 Some(instance),
                 Some(state_ptr.cast_const()),
@@ -427,7 +429,7 @@ mod backend {
             match message {
                 WM_TRAY => {
                     let notification = lparam.0 as u32 & 0xffff;
-                    if matches!(notification, NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONUP) {
+                    if matches!(notification, NIN_SELECT | NIN_KEYSELECT) {
                         let _ = state.sender.try_send(DesktopAction::Toggle);
                     } else if notification == WM_CONTEXTMENU {
                         unsafe { show_context_menu(window, &state.sender) };
@@ -438,7 +440,12 @@ mod backend {
                     unsafe { update_tooltip(window, state.count.load(Ordering::Relaxed)) };
                     return LRESULT(0);
                 }
-                WM_CLOSE | WM_SHUTDOWN => {
+                // Sent from outside, for example by `taskkill`: quit properly.
+                WM_CLOSE => {
+                    let _ = state.sender.try_send(DesktopAction::Quit);
+                    return LRESULT(0);
+                }
+                WM_SHUTDOWN => {
                     unsafe {
                         delete_icon(window);
                         let _ = DestroyWindow(window);
@@ -496,9 +503,14 @@ mod backend {
     }
 
     fn copy_tooltip(destination: &mut [u16; 128], count: usize) {
-        let noun = if count == 1 { "item" } else { "items" };
-        let tooltip = format!("Yeet — {count} {noun} on the shelf");
+        let key = if count == 1 {
+            "tray_tooltip_one"
+        } else {
+            "tray_tooltip_many"
+        };
+        let tooltip = tr(key).replace("{count}", &count.to_string());
         let encoded = tooltip.encode_utf16().take(destination.len() - 1);
+        destination.fill(0);
         for (target, value) in destination.iter_mut().zip(encoded) {
             *target = value;
         }

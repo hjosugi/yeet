@@ -37,6 +37,10 @@
         <p>On Linux, a file stays on the shelf when you rename it and
         immediately move it to another local folder. The shelf keeps its
         pin even if another file takes the old name.</p>
+        <p>On Windows, files can be dragged from the shelf to the desktop and
+        Explorer, drops from Explorer and browsers arrive, the Ctrl+Alt+Y
+        shortcut responds, and folders above a shelved file can be renamed
+        again.</p>
       </description>
     </release>
     <release version="0.7.8" date="2026-12-31">

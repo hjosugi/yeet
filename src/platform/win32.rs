@@ -7,57 +7,132 @@
 //! guarded with an `HWND` subclass.
 
 use super::GlobalHotkeyError;
-use gdk_win32::{Win32Display, Win32MessageFilterReturn, Win32Surface};
+use gdk_win32::Win32Surface;
 use gio::prelude::*;
 use glib::object::Cast;
 use gtk::gdk;
 use gtk::prelude::*;
 use std::sync::atomic::Ordering;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DwmSetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, GWL_EXSTYLE, GetClassNameW,
-    GetWindowLongPtrW, HWND_TOPMOST, OBJID_WINDOW, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SetWindowLongPtrW, SetWindowPos, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY,
-    WM_NCDESTROY, WM_STYLECHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, ILCreateFromPathW, ILFree, RemoveWindowSubclass, SHOpenFolderAndSelectItems,
+    SetWindowSubclass, ShellExecuteW,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_CREATE,
+    EVENT_OBJECT_DESTROY, GWL_EXSTYLE, GWLP_USERDATA, GetClassNameW, GetWindowLongPtrW,
+    HWND_MESSAGE, HWND_TOPMOST, OBJID_WINDOW, RegisterClassW, STYLESTRUCT, SW_SHOWNORMAL,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY,
+    WM_NCDESTROY, WM_STYLECHANGING, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+use windows::core::{HSTRING, w};
 use yeet::settings::{HotkeyBinding, ScreenEdge};
 
 const HOTKEY_ID: i32 = 0x5945;
 const NATIVE_STYLE_SUBCLASS_ID: usize = 0x5945_4554;
 
+/// Open a file or folder the way a double-click in Explorer does.
+pub fn open_path(path: &std::path::Path) -> windows::core::Result<()> {
+    let path = HSTRING::from(path.as_os_str());
+    let result = unsafe { ShellExecuteW(None, None, &path, None, None, SW_SHOWNORMAL) };
+    // ShellExecuteW reports success with a value above 32.
+    if result.0 as isize <= 32 {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok(())
+}
+
+/// Open the folder that holds `path` with that item selected.
+pub fn reveal_path(path: &std::path::Path) -> windows::core::Result<()> {
+    let path = HSTRING::from(path.as_os_str());
+    let item = unsafe { ILCreateFromPathW(&path) };
+    if item.is_null() {
+        return Err(windows::core::Error::from_thread());
+    }
+    let result = unsafe { SHOpenFolderAndSelectItems(item, None, 0) };
+    unsafe { ILFree(Some(item)) };
+    result
+}
+
+/// The shelf is topmost, but GTK makes its dialogs owned windows only after
+/// creating them, so Windows leaves them underneath. Raise each one as it maps.
+pub fn keep_dialogs_above(shelf: &gtk::Window) {
+    let shelf = shelf.downgrade();
+    let toplevels = gtk::Window::toplevels();
+    toplevels.connect_items_changed(move |toplevels, position, _, added| {
+        for index in position..position + added {
+            let Some(window) = toplevels
+                .item(index)
+                .and_then(|item| item.downcast::<gtk::Window>().ok())
+            else {
+                continue;
+            };
+            let shelf = shelf.clone();
+            window.connect_map(move |window| {
+                let owner = window.transient_for();
+                if owner.is_some() && owner == shelf.upgrade() {
+                    raise(window);
+                }
+            });
+        }
+    });
+    // The list only reports changes while somebody keeps it.
+    std::mem::forget(toplevels);
+}
+
+fn raise(window: &gtk::Window) {
+    let Some(surface) = window
+        .surface()
+        .and_then(|surface| surface.downcast::<Win32Surface>().ok())
+    else {
+        return;
+    };
+    let _ = unsafe {
+        SetWindowPos(
+            HWND(surface.handle().0),
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+}
+
 pub struct GlobalHotkey {
-    _filter: Option<gdk_win32::Win32DisplayFilterHandle>,
+    /// The message-only window that receives `WM_HOTKEY`.
+    window: Option<HWND>,
     current: Option<HotkeyBinding>,
     last_error: Option<GlobalHotkeyError>,
 }
 
+type HotkeyCallback = std::rc::Rc<dyn Fn()>;
+
 impl GlobalHotkey {
+    /// A shortcut registered without a window arrives as a thread message.
+    /// GDK only shows window messages to its filters, so such a message is
+    /// dropped; Yeet registers the shortcut to a window of its own instead.
     pub fn install(shortcut: &str, callback: impl Fn() + 'static) -> Self {
-        let Some(display) = gdk::Display::default() else {
-            return Self::unavailable("GDK display is not ready");
+        let window = match create_hotkey_window(std::rc::Rc::new(callback)) {
+            Ok(window) => window,
+            Err(error) => return Self::unavailable(&error.to_string()),
         };
-        let Ok(display) = display.downcast::<Win32Display>() else {
-            return Self::unavailable("the active GDK display is not Win32");
-        };
-        let filter = display.add_filter(move |_, message, _| {
-            if message.message == WM_HOTKEY && message.wParam.0 as i32 == HOTKEY_ID {
-                callback();
-                Win32MessageFilterReturn::Remove
-            } else {
-                Win32MessageFilterReturn::Continue
-            }
-        });
         let mut hotkey = Self {
-            _filter: Some(filter),
+            window: Some(window),
             current: None,
             last_error: None,
         };
@@ -69,7 +144,7 @@ impl GlobalHotkey {
 
     fn unavailable(detail: &str) -> Self {
         Self {
-            _filter: None,
+            window: None,
             current: None,
             last_error: Some(GlobalHotkeyError::Unavailable(detail.to_owned())),
         }
@@ -80,12 +155,12 @@ impl GlobalHotkey {
     }
 
     pub fn rebind(&mut self, shortcut: &str) -> Result<String, GlobalHotkeyError> {
-        if self._filter.is_none() {
+        let Some(window) = self.window else {
             let error = self.last_error.clone().unwrap_or_else(|| {
-                GlobalHotkeyError::Unavailable("Win32 message filter is unavailable".to_owned())
+                GlobalHotkeyError::Unavailable("the shortcut window is unavailable".to_owned())
             });
             return Err(error);
-        }
+        };
 
         let candidate = match HotkeyBinding::parse(shortcut) {
             Ok(candidate) => candidate,
@@ -104,7 +179,7 @@ impl GlobalHotkey {
 
         let previous = self.current.take();
         if previous.is_some()
-            && let Err(error) = unsafe { UnregisterHotKey(None, HOTKEY_ID) }
+            && let Err(error) = unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) }
         {
             self.current = previous;
             let error = GlobalHotkeyError::Unavailable(format!(
@@ -114,7 +189,7 @@ impl GlobalHotkey {
             return Err(error);
         }
 
-        match register(&candidate) {
+        match register(window, &candidate) {
             Ok(()) => {
                 let normalized = candidate.normalized().to_owned();
                 self.current = Some(candidate);
@@ -124,7 +199,7 @@ impl GlobalHotkey {
             Err(register_error) => {
                 let previous_restored = previous
                     .as_ref()
-                    .is_some_and(|binding| register(binding).is_ok());
+                    .is_some_and(|binding| register(window, binding).is_ok());
                 self.current = if previous_restored { previous } else { None };
                 let error = GlobalHotkeyError::Conflict {
                     shortcut: candidate.normalized().to_owned(),
@@ -140,15 +215,75 @@ impl GlobalHotkey {
 
 impl Drop for GlobalHotkey {
     fn drop(&mut self) {
+        let Some(window) = self.window.take() else {
+            return;
+        };
         if self.current.take().is_some() {
-            let _ = unsafe { UnregisterHotKey(None, HOTKEY_ID) };
+            let _ = unsafe { UnregisterHotKey(Some(window), HOTKEY_ID) };
         }
+        let _ = unsafe { DestroyWindow(window) };
     }
 }
 
-fn register(binding: &HotkeyBinding) -> windows::core::Result<()> {
+fn register(window: HWND, binding: &HotkeyBinding) -> windows::core::Result<()> {
     let modifiers = HOT_KEY_MODIFIERS(binding.modifier_mask()) | MOD_NOREPEAT;
-    unsafe { RegisterHotKey(None, HOTKEY_ID, modifiers, binding.virtual_key()) }
+    unsafe { RegisterHotKey(Some(window), HOTKEY_ID, modifiers, binding.virtual_key()) }
+}
+
+fn create_hotkey_window(callback: HotkeyCallback) -> windows::core::Result<HWND> {
+    let instance = unsafe { GetModuleHandleW(None) }?;
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(hotkey_window_proc),
+        hInstance: instance.into(),
+        lpszClassName: w!("YeetHotkey"),
+        ..Default::default()
+    };
+    // Fails when the class already exists, which is fine.
+    unsafe { RegisterClassW(&class) };
+    let window = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class.lpszClassName,
+            w!("Yeet shortcut"),
+            WINDOW_STYLE::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }?;
+    // Freed when the window is destroyed.
+    let callback = Box::into_raw(Box::new(callback));
+    unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, callback as isize) };
+    Ok(window)
+}
+
+unsafe extern "system" fn hotkey_window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let stored = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut HotkeyCallback;
+    if message == WM_HOTKEY && wparam.0 as i32 == HOTKEY_ID {
+        if let Some(callback) = unsafe { stored.as_ref() } {
+            let callback = callback.clone();
+            // Outside the window procedure, so GTK is not re-entered.
+            glib::idle_add_local_once(move || callback());
+        }
+        return LRESULT(0);
+    }
+    if message == WM_NCDESTROY && !stored.is_null() {
+        unsafe {
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            drop(Box::from_raw(stored));
+        }
+    }
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
 pub fn configure_shelf(window: &gtk::ApplicationWindow, edge: ScreenEdge) {
@@ -250,17 +385,26 @@ fn apply(
         return;
     };
     let hwnd = HWND(surface.handle().0);
-    let geometry = monitor.geometry();
     let scale = monitor.scale_factor().max(1);
+    // The work area leaves the taskbar, and its Show Desktop corner, alone.
+    let Some(area) = work_area(center_of(monitor)) else {
+        return;
+    };
     let width = if edge {
         strip_size.clamp(3, 16) * scale
     } else {
         yeet::settings::SHELF_WIDTH * scale
     };
-    let height = if edge {
-        geometry.height()
+    // The strip leaves the top corner to a maximized window's buttons.
+    let top = if edge {
+        area.top + 32 * scale
     } else {
-        (geometry.height() - 96 * scale).min(560 * scale)
+        area.top
+    };
+    let height = if edge {
+        area.bottom - top
+    } else {
+        (area.bottom - top - 96 * scale).min(560 * scale)
     };
     // A strip is always anchored; only the shelf follows a position the user
     // dragged it to, clamped so a stale position cannot land it off-screen.
@@ -271,20 +415,29 @@ fn apply(
         (!edge).then(super::manual_shelf_position).flatten()
     };
     let (x, y) = match manual {
-        Some((x, y)) => (
-            x.clamp(geometry.x(), geometry.x() + geometry.width() - width),
-            y.clamp(geometry.y(), geometry.y() + geometry.height() - height),
-        ),
+        Some((x, y)) => {
+            // Stay on the monitor where the shelf was left, not the one a new
+            // window happens to open on.
+            let area = work_area(POINT {
+                x: x.saturating_add(width / 2),
+                y,
+            })
+            .unwrap_or(area);
+            (
+                x.clamp(area.left, (area.right - width).max(area.left)),
+                y.clamp(area.top, (area.bottom - height).max(area.top)),
+            )
+        }
         None => {
             let x = if screen_edge == ScreenEdge::Right {
-                geometry.x() + geometry.width() - width
+                area.right - width
             } else {
-                geometry.x()
+                area.left
             };
             let y = if edge {
-                geometry.y()
+                top
             } else {
-                geometry.y() + (geometry.height() - height) / 2
+                top + (area.bottom - top - height) / 2
             };
             (x, y)
         }
@@ -321,6 +474,41 @@ fn apply(
         // final native write as well as setting them before FRAMECHANGED.
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
     }
+}
+
+/// The middle of a monitor in the physical pixels `SetWindowPos` takes. GDK
+/// reports physical pixels divided by its integer window scale.
+fn center_of(monitor: &gdk::Monitor) -> POINT {
+    let geometry = monitor.geometry();
+    let scale = monitor.scale_factor().max(1);
+    POINT {
+        x: (geometry.x() + geometry.width() / 2) * scale,
+        y: (geometry.y() + geometry.height() / 2) * scale,
+    }
+}
+
+fn work_area(point: POINT) -> Option<RECT> {
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcWork)
+}
+
+/// `DISPLAY1` and so on. GTK reports no connector name on Windows.
+pub fn output_name(monitor: &gdk::Monitor) -> Option<String> {
+    let handle = unsafe { MonitorFromPoint(center_of(monitor), MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !unsafe { GetMonitorInfoW(handle, &mut info.monitorInfo) }.as_bool() {
+        return None;
+    }
+    let length = info.szDevice.iter().position(|c| *c == 0)?;
+    let name = String::from_utf16_lossy(&info.szDevice[..length]);
+    Some(name.trim_start_matches(r"\\.\").to_owned())
 }
 
 unsafe fn install_native_style_guard(hwnd: HWND, edge: bool) {

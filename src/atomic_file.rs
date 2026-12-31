@@ -3,8 +3,8 @@
 //! Both the shelf state and the settings file are written whole and read
 //! whole, so a reader must never observe a half-written file. The write goes
 //! to a sibling temporary first and is renamed into place, which is atomic on
-//! every platform Yeet targets. Windows refuses to rename over an existing
-//! file, so the destination is removed immediately before the rename there.
+//! every platform Yeet targets; Rust's rename replaces an existing file on
+//! Windows too.
 
 use std::fs;
 use std::io;
@@ -17,10 +17,6 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     }
     let temporary = temporary_path(path);
     fs::write(&temporary, data)?;
-    #[cfg(windows)]
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
     fs::rename(temporary, path)
 }
 

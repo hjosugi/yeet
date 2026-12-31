@@ -16,7 +16,27 @@ cp target/release/yeet.exe "$root/"
 # Copy the UCRT64 DLLs yeet.exe links against.
 ldd target/release/yeet.exe | awk '/\/ucrt64\/bin\/.*\.dll/ { print $3 }' | xargs -r -I{} cp {} "$root/"
 cp -r /ucrt64/lib/gdk-pixbuf-2.0 "$root/lib/gdk-pixbuf-2.0"
+find "$root/lib/gdk-pixbuf-2.0" -name '*.dll.a' -delete
 cp -r /ucrt64/share/glib-2.0/schemas "$root/share/glib-2.0/"
+
+# Image loaders are opened at run time, so ldd on yeet.exe does not see what
+# they need, such as librsvg for SVG.
+for loader in "$root"/lib/gdk-pixbuf-2.0/*/loaders/*.dll; do
+  ldd "$loader" | awk '/\/ucrt64\/bin\/.*\.dll/ { print $3 }' | xargs -r -I{} cp {} "$root/"
+done
+
+# GTK embeds only part of the symbolic icons it can name. The rest, such as the
+# pin and the move grip, come from the Adwaita theme and show as "image
+# missing" without it.
+mkdir -p "$root/share/icons/Adwaita"
+cp /ucrt64/share/icons/Adwaita/index.theme "$root/share/icons/Adwaita/"
+cp -r /ucrt64/share/icons/Adwaita/symbolic "$root/share/icons/Adwaita/"
+for name in $(grep -rhoE '"[a-z0-9-]+-symbolic"' src | tr -d '"' | sort -u); do
+  if [ -z "$(find "$root/share/icons" -name "$name.svg" -print -quit)" ]; then
+    echo "bundle-windows: the icon $name is not in the bundle" >&2
+    exit 1
+  fi
+done
 
 # GtkApplication registers on a D-Bus session bus for single-instance argument
 # forwarding; on Windows GLib autolaunches that bus by spawning gdbus.exe.

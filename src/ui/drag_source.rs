@@ -1,14 +1,19 @@
 //! Outgoing drags own their providers and the IDs to remove on success.
 //! They can outlive the rows that started them.
 
-use super::{Ui, rows::item_icon};
+use super::Ui;
+#[cfg(not(target_os = "windows"))]
+use super::rows::item_icon;
 use gtk::{gdk, prelude::*};
+#[cfg(not(target_os = "windows"))]
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::rc::Rc;
 use uuid::Uuid;
-use yeet::drag::{DragCompletion, DragOffer, DropEffect};
+use yeet::drag::DragOffer;
+#[cfg(not(target_os = "windows"))]
+use yeet::drag::{DragCompletion, DropEffect};
 use yeet::model::ShelfItem;
 
 fn drag_request<'a>(
@@ -35,6 +40,7 @@ fn drag_request<'a>(
     (requested, offer)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
     let payload = selection_payload(items).ok().flatten();
     let mut providers = Vec::new();
@@ -68,6 +74,78 @@ fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
     gdk::ContentProvider::new_union(&providers)
 }
 
+/// GTK's Win32 drag offers nothing other applications can read, so on Windows
+/// the gesture starts a native drag instead of a `gtk::DragSource`.
+#[cfg(target_os = "windows")]
+pub(super) fn add_drag_source(
+    widget: &impl IsA<gtk::Widget>,
+    ui: &Rc<Ui>,
+    source_id: Option<Uuid>,
+) {
+    let gesture = gtk::GestureDrag::new();
+    let ui = ui.clone();
+    gesture.connect_drag_update(move |gesture, x, y| {
+        let Some(widget) = gesture.widget() else {
+            return;
+        };
+        if !widget.drag_check_threshold(0, 0, x as i32, y as i32) {
+            return;
+        }
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        // The native drag loop takes the button release.
+        gesture.reset();
+        let ui = ui.clone();
+        // Outside the event handler, because the drag runs its own loop.
+        glib::idle_add_local_once(move || drag_out(&ui, source_id));
+    });
+    widget.add_controller(gesture);
+}
+
+#[cfg(target_os = "windows")]
+fn drag_out(ui: &Rc<Ui>, source_id: Option<Uuid>) {
+    if ui.drag_active.get() {
+        return;
+    }
+    let unselected = source_id.filter(|id| !ui.selected.borrow().contains(id));
+    if let Some(index) = unselected.and_then(|id| ui.item_index(id)) {
+        ui.focus_row(index, false);
+    }
+    let (ids, paths, text, offer) = {
+        let model = ui.model.borrow();
+        // As with its own files, Explorer chooses between copy and move.
+        let (requested, offer) =
+            drag_request(model.items(), &ui.selected.borrow(), source_id, true);
+        let items = ui.available_items(requested);
+        if items.is_empty() {
+            return;
+        }
+        let text = (items.len() == 1)
+            .then(|| selection_payload(&items).ok().flatten())
+            .flatten()
+            .filter(|payload| payload.mime_type.starts_with("text/"))
+            .and_then(|payload| String::from_utf8(payload.bytes).ok());
+        let ids: HashSet<_> = items.iter().map(|item| item.id).collect();
+        let paths: Vec<_> = items.iter().map(|item| item.path.clone()).collect();
+        (ids, paths, text, offer)
+    };
+    ui.drag_active.set(true);
+    let taken = crate::platform::win32_dnd::drag_out(
+        ui.shelf.upcast_ref(),
+        &paths,
+        text.as_deref(),
+        offer == DragOffer::CopyAndMove,
+    );
+    ui.drag_active.set(false);
+    match taken {
+        Ok(true) => ui.detach(|item| !item.pinned && ids.contains(&item.id)),
+        Ok(false) => {}
+        Err(error) => eprintln!("yeet: drag failed: {error}"),
+    }
+    ui.refresh();
+    ui.hide_after_removal();
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(super) fn add_drag_source(
     widget: &impl IsA<gtk::Widget>,
     ui: &Rc<Ui>,

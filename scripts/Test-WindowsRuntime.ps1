@@ -58,6 +58,12 @@ public static class YeetNativeWindow
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string title);
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    public static extern bool Post(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wParam,
         IntPtr lParam, uint flags, uint timeout, out IntPtr result);
@@ -272,6 +278,24 @@ function Invoke-Toggle([string]$Path) {
     }
 }
 
+# The shortcut arrives as WM_HOTKEY on a message-only window of Yeet's. A
+# hotkey registered without one posts to the thread, where GTK drops it.
+function Send-Hotkey([uint32]$ProcessId) {
+    $messageOnly = [IntPtr]::new(-3)
+    $window = [IntPtr]::Zero
+    [uint32]$owner = 0
+    do {
+        $window = [YeetNativeWindow]::FindWindowExW($messageOnly, $window, "YeetHotkey", [NullString]::Value)
+        [void][YeetNativeWindow]::GetWindowThreadProcessId($window, [ref]$owner)
+    } while ($window -ne [IntPtr]::Zero -and $owner -ne $ProcessId)
+    if ($window -eq [IntPtr]::Zero) {
+        throw "Yeet has no shortcut window."
+    }
+    if (-not [YeetNativeWindow]::Post($window, 0x0312, [IntPtr]::new(0x5945), [IntPtr]::Zero)) {
+        throw "Could not post WM_HOTKEY."
+    }
+}
+
 function Test-ShelfVisible([uint32]$ProcessId) {
     return @(
         Get-ProcessWindows -ProcessId $ProcessId |
@@ -466,10 +490,20 @@ try {
     Assert-Style $remappedShelf $WsExTopmost "WS_EX_TOPMOST after hide/show"
     Assert-Style $remappedShelf $WsExToolWindow "WS_EX_TOOLWINDOW after hide/show"
 
+    Send-Hotkey $process.Id
+    [void](Wait-ShelfVisibility -ProcessId $process.Id -Visible $false `
+        -Deadline ([DateTime]::UtcNow.AddSeconds($TimeoutSeconds)))
+    # A second press within half a second would capture the clipboard.
+    Start-Sleep -Milliseconds 1500
+    Send-Hotkey $process.Id
+    [void](Wait-ShelfVisibility -ProcessId $process.Id -Visible $true `
+        -Deadline ([DateTime]::UtcNow.AddSeconds($TimeoutSeconds)))
+
     $shelfStyle = "0x$('{0:X8}' -f $shelf.ExStyle)"
     Write-Host "Verified shelf HWND: $($shelf.Width)x$($shelf.Height), style $shelfStyle."
     Write-Host "Verified $($edges.Count) topmost, no-activate edge HWND(s) for $monitorCount monitor(s)."
     Write-Host "Verified forwarded hide/show preserves the shelf's native topmost styles."
+    Write-Host "Verified the shortcut's WM_HOTKEY hides and shows the shelf."
 
     # One Yeet per session: stop this one before starting the drag-summon instance.
     Stop-Process -Id $process.Id -Force

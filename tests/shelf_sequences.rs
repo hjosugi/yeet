@@ -2,7 +2,7 @@
 //! paths, pins and IDs. A failure names the seed and step for reproduction.
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use yeet::model::ShelfModel;
+use yeet::model::{ShelfModel, simplified_path};
 
 fn picker(mut bits: u64) -> impl FnMut(usize) -> usize {
     move |limit| {
@@ -22,7 +22,7 @@ fn original_files_and_shelf_order_survive_mixed_operations() {
             .map(|i| {
                 let path = dir.path().join(format!("第 {i} 版 🍵.txt"));
                 fs::write(&path, vec![i; i as usize]).unwrap();
-                path.canonicalize().unwrap()
+                simplified_path(path.canonicalize().unwrap())
             })
             .collect();
         let state = dir.path().join("shelf.json");
@@ -103,7 +103,7 @@ fn undo_tracks_originals_through_renames_partial_restores_and_reused_names() {
     for seed in [78, 205, 1667, 9075] {
         let mut pick = picker(seed);
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
+        let dir = simplified_path(temp.path().canonicalize().unwrap());
         let mut model = ShelfModel::in_memory();
         let mut expected = Vec::new();
         for i in 0..8 {

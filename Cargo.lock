@@ -2196,6 +2196,7 @@ dependencies = [
  "tokio",
  "uuid",
  "windows",
+ "windows-core",
  "winresource",
  "x11rb",
 ]

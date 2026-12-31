@@ -1,6 +1,6 @@
 //! A single preview window layout for images, PDFs and text snippets.
 
-use super::{Ui, open_path};
+use super::{Ui, open_path, reveal_path};
 use gtk::prelude::*;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -88,6 +88,10 @@ impl Ui {
             ]);
             let scroll = gtk::ScrolledWindow::builder().child(&view).build();
             window.set_child(Some(&scroll));
+        } else if cfg!(target_os = "windows") && is_program(path) {
+            // Looking at a file must not run it.
+            reveal_path(path);
+            return;
         } else {
             open_path(path);
             return;
@@ -114,12 +118,78 @@ fn read_preview(path: &Path) -> io::Result<String> {
         .read_to_end(&mut bytes)?;
     let truncated = bytes.len() > TEXT_LIMIT;
     bytes.truncate(TEXT_LIMIT);
-    let mut text = String::from_utf8_lossy(&bytes).replace('\0', "�");
+    let mut text = decode_text(&bytes).replace('\0', "�");
     if truncated {
         text.push_str("\n\n");
         text.push_str(tr("preview_truncated"));
     }
     Ok(text)
+}
+
+/// Windows programs still write UTF-16 with a byte order mark and, in many
+/// languages, the system code page (Shift-JIS in Japan).
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|b| unit(*b)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            // The preview limit can cut the last character in half.
+            Err(error) if error.error_len().is_none() => {
+                String::from_utf8_lossy(bytes).into_owned()
+            }
+            Err(_) => decode_code_page(bytes)
+                .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()),
+        },
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn decode_code_page(bytes: &[u8]) -> Option<String> {
+    use windows::Win32::Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+
+    let length = unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, None) };
+    let mut units = vec![0; usize::try_from(length).ok().filter(|length| *length > 0)?];
+    let written =
+        unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, Some(&mut units)) };
+    (written == length).then(|| String::from_utf16_lossy(&units))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn decode_code_page(_bytes: &[u8]) -> Option<String> {
+    None
+}
+
+/// Files that opening would run.
+fn is_program(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "exe"
+                    | "com"
+                    | "scr"
+                    | "msi"
+                    | "msp"
+                    | "lnk"
+                    | "jar"
+                    | "vbs"
+                    | "vbe"
+                    | "jse"
+                    | "wsf"
+                    | "wsh"
+                    | "hta"
+                    | "pif"
+                    | "cpl"
+                    | "reg"
+            )
+        })
 }
 
 fn configure_preview_window(window: &gtk::Window) {
@@ -167,6 +237,12 @@ pub(super) fn is_text(path: &Path) -> bool {
                     | "html"
                     | "log"
                     | "url"
+                    | "csv"
+                    | "ini"
+                    | "xml"
+                    | "ps1"
+                    | "bat"
+                    | "cmd"
             )
         })
 }
@@ -269,6 +345,20 @@ mod tests {
         assert!(preview.starts_with("abc�"));
         assert!(preview.ends_with(tr("preview_truncated")));
         assert!(preview.len() < TEXT_LIMIT + 123);
+    }
+
+    #[test]
+    fn text_in_the_encodings_windows_writes_is_readable() {
+        assert_eq!(decode_text("日本語".as_bytes()), "日本語");
+        assert_eq!(decode_text(b"\xEF\xBB\xBFbom"), "bom");
+        assert_eq!(decode_text(b"\xFF\xFEa\0\xE5\x65"), "a日");
+        assert_eq!(decode_text(b"\xFE\xFF\0a"), "a");
+    }
+
+    #[test]
+    fn a_preview_never_runs_a_program() {
+        assert!(is_program(Path::new("Setup.EXE")));
+        assert!(!is_program(Path::new("notes.txt")));
     }
 
     #[test]
