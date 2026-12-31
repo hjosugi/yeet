@@ -1,4 +1,4 @@
-.TH YEET 1 "December 2026" "Yeet 0.7.7" "User Commands"
+.TH YEET 1 "December 2026" "Yeet 0.7.8" "User Commands"
 .SH NAME
 yeet \- native drag-and-drop shelf for Wayland and Windows
 .SH SYNOPSIS
@@ -13,6 +13,11 @@ Dragging an item out copies it by default on Linux.
 Hold Shift when starting the drag to allow a move.
 Drags including a pinned item always copy.
 Accepted drops remove unpinned entries from the shelf.
+.PP
+The shelf stores references to files and folders, even when pinned.
+While running, Yeet follows renames and moves it can identify.
+If you delete an original, restore it in your file manager, then press
+Ctrl+Z on the shelf within five minutes to restore its entry.
 .SH OPTIONS
 .TP
 .B \-\-toggle

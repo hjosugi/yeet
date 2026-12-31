@@ -8,15 +8,20 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.7** keeps the original in place when you drag out on Linux. Hold Shift
-as you start dragging to allow a move. A selection with any pinned item always
-copies. Firefox text selections now reach the shelf on Wayland.
+**v0.7.8** lets the AppImage run on native Wayland. Linux drags out of the
+shelf copy by default. Hold Shift as you start dragging to allow a move.
+A selection with any pinned item always copies.
+
+**Keep the originals.** The shelf points to your files and folders, even
+when pinned. While running, Yeet follows renames and moves it can identify.
+If you trash a file, its row leaves the shelf. Restore it to its original
+location in your file manager, then use **Ctrl+Z** on the shelf within five
+minutes. Text and images dropped as snippets have their own stored content.
 
 Removed something by mistake, or cancelled a conflict dialog in Files?
 Reopen the shelf with `yeet --toggle` if it hid, then press **Ctrl+Z** within
-five minutes. This restores shelf entries while Yeet is running. If an
-original has moved, undo the move in the destination app first, then try
-**Ctrl+Z** on the shelf again.
+five minutes. This restores shelf entries while Yeet is running. If you
+used Shift to move the original, undo that move in the destination app first.
 
 On GNOME, [update the optional Shell extension](docs/gnome.md#the-gnome-shell-extension)
 as well as the app to keep the shelf above other windows at the screen edge.
@@ -240,9 +245,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.7-linux-x86_64.AppImage
-chmod +x yeet-0.7.7-linux-x86_64.AppImage
-./yeet-0.7.7-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.8-linux-x86_64.AppImage
+chmod +x yeet-0.7.8-linux-x86_64.AppImage
+./yeet-0.7.8-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -251,9 +256,9 @@ chmod +x yeet-0.7.7-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.7-linux-x86_64
-chmod +x yeetup-0.7.7-linux-x86_64
-./yeetup-0.7.7-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.8-linux-x86_64
+chmod +x yeetup-0.7.8-linux-x86_64
+./yeetup-0.7.8-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -268,7 +273,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.7
+version=0.7.8
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

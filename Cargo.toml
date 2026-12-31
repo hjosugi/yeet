@@ -6,7 +6,7 @@ default-members = ["."]
 
 [package]
 name = "yeet"
-version = "0.7.7"
+version = "0.7.8"
 edition = "2024"
 rust-version = "1.92"
 description = "A native drag-and-drop shelf for Wayland and Windows"
@@ -35,6 +35,7 @@ futures-util = "0.3"
 gdk4-x11 = "0.11"
 gtk4-layer-shell = "0.8"
 ksni = "0.3.5"
+rustix = { version = "1.1", features = ["fs", "process"] }
 tokio = { version = "1", features = ["rt", "time"] }
 x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
 
@@ -44,6 +45,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",

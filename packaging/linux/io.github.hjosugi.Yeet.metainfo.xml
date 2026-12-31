@@ -32,6 +32,13 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.8" date="2026-12-31">
+      <description>
+        <p>The AppImage now starts on native Wayland. Yeet follows file
+        renames and known moves while running. Removing one original leaves
+        the rest of the shelf ready to use.</p>
+      </description>
+    </release>
     <release version="0.7.7" date="2026-12-31">
       <description>
         <p>Linux drags copy by default. Hold Shift at the start to allow a move.

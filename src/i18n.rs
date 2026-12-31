@@ -67,9 +67,15 @@ fn english(key: &str) -> &'static str {
         "restore_items" => "Restore to shelf (Ctrl+Z, 5 min)",
         "drag_all" => "Drag all items",
         "missing_file" => "The original is no longer here",
+        "missing_hint" => "No copy here. Restore the file in Files, then undo here within 5 min.",
+        "empty_file" => "This file is empty",
+        "ready_to_restore" => "Restore to shelf (Ctrl+Z)",
+        "different_file" => "Different file. Put the original back or add the new file separately.",
+        "restore_summary" => "Restored {restored}/{total}",
+        "close" => "Close",
         "clipboard_empty" => "No files, text or image to capture",
         "restore_missing" => {
-            "Undo the move in the destination app, then try Restore to shelf again."
+            "Undo the move or deletion in your file manager, then restore here within 5 min."
         }
         "drag_left" => "Drag to the left edge to show the shelf.",
         "drag_right" => "Drag to the right edge to show the shelf.",
@@ -82,6 +88,10 @@ fn english(key: &str) -> &'static str {
         "item_actions" => "Item actions",
         "preview" => "Preview",
         "preview_failed" => "Could not preview this item",
+        "preview_unreadable" => {
+            "Check that the file still exists and you have permission to read it."
+        }
+        "preview_image_invalid" => "The image may be damaged or in an unsupported format.",
         "preview_truncated" => "Preview truncated",
         "settings_title" => "Yeet Settings",
         "system" => "System",
@@ -156,10 +166,14 @@ fn japanese(key: &str) -> &'static str {
         "restore_items" => "棚に戻す (Ctrl+Z・5分以内)",
         "drag_all" => "すべてをドラッグ",
         "missing_file" => "元の場所にファイルがありません",
+        "missing_hint" => "棚にコピーはありません。原本を戻し、5分以内に棚で Ctrl+Z",
+        "empty_file" => "ファイルは空です",
+        "ready_to_restore" => "棚に戻す (Ctrl+Z)",
+        "different_file" => "同名の別ファイルです。原本を戻すか、改めて棚に置いてください。",
+        "restore_summary" => "{total} 件中 {restored} 件復元",
+        "close" => "閉じる",
         "clipboard_empty" => "取り込めるファイル、文章、画像がありません",
-        "restore_missing" => {
-            "移動先のアプリで移動を取り消してから、もう一度「棚に戻す」を押してください。"
-        }
+        "restore_missing" => "ファイル管理アプリで元に戻し、5分以内に棚で復元してください。",
         "drag_left" => "左端にドラッグすると棚が開きます。",
         "drag_right" => "右端にドラッグすると棚が開きます。",
         "capture_clipboard" => "クリップボードを取り込む",
@@ -171,6 +185,8 @@ fn japanese(key: &str) -> &'static str {
         "item_actions" => "項目の操作",
         "preview" => "プレビュー",
         "preview_failed" => "プレビューできませんでした",
+        "preview_unreadable" => "ファイルがあることと、読み取り権限を確認してください。",
+        "preview_image_invalid" => "画像が壊れているか、対応していない形式です。",
         "preview_truncated" => "プレビューはここまでです",
         "settings_title" => "Yeet 設定",
         "system" => "システム",
@@ -244,6 +260,12 @@ mod tests {
         "restore_items",
         "drag_all",
         "missing_file",
+        "missing_hint",
+        "empty_file",
+        "ready_to_restore",
+        "different_file",
+        "restore_summary",
+        "close",
         "clipboard_empty",
         "restore_missing",
         "drag_left",
@@ -257,6 +279,8 @@ mod tests {
         "item_actions",
         "preview",
         "preview_failed",
+        "preview_unreadable",
+        "preview_image_invalid",
         "preview_truncated",
         "settings_title",
         "system",

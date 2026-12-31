@@ -5,7 +5,7 @@ use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use uuid::Uuid;
@@ -16,12 +16,79 @@ thread_local! {
     static THUMBNAIL_CACHE: RefCell<HashMap<PathBuf, gdk::Texture>> = RefCell::new(HashMap::new());
 }
 
+pub(super) fn invalidate_thumbnail(path: &Path) {
+    THUMBNAIL_CACHE.with(|cache| cache.borrow_mut().remove(path));
+}
+
+// Distinguish Client/January/plan.txt and Office/January/plan.txt without
+// putting the whole absolute path on every row.
+pub(super) fn display_titles(items: &[ShelfItem]) -> Vec<String> {
+    let mut titles: Vec<_> = items.iter().map(ShelfItem::display_name).collect();
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for (index, item) in items.iter().enumerate() {
+        if !item.managed
+            && let Some(parent) = item.path.parent()
+        {
+            groups
+                .entry(item.path.file_name())
+                .or_default()
+                .push((index, parent));
+        }
+    }
+    for group in groups.values().filter(|g| g.len() > 1) {
+        let distinct = group
+            .iter()
+            .map(|(_, parent)| *parent)
+            .collect::<HashSet<_>>()
+            .len();
+        for depth in 1.. {
+            let labels: Vec<_> = group
+                .iter()
+                .map(|&(_, parent)| {
+                    parent
+                        .ancestors()
+                        .nth(depth)
+                        .and_then(|base| parent.strip_prefix(base).ok())
+                        .unwrap_or(parent)
+                })
+                .collect();
+            if labels.iter().collect::<HashSet<_>>().len() == distinct {
+                for (&(index, _), label) in group.iter().zip(labels) {
+                    titles[index] = format!("{} · {}", label.display(), titles[index]);
+                }
+                break;
+            }
+        }
+    }
+    titles
+}
+
+#[test]
+fn same_names_use_just_enough_of_the_parent_path() {
+    let items: Vec<ShelfItem> = [
+        "work/Client/January/plan.txt",
+        "work/Office/January/plan.txt",
+        "work/Office/January/plan.txt",
+        "work/Office/readme",
+    ]
+    .map(|path| serde_json::from_value(serde_json::json!({"path": path})).unwrap())
+    .into();
+    assert_eq!(
+        display_titles(&items),
+        [
+            "Client/January · plan.txt",
+            "Office/January · plan.txt",
+            "Office/January · plan.txt",
+            "readme",
+        ]
+    );
+}
+
 impl Ui {
     pub(super) fn item_row(
         self: &Rc<Self>,
         item: &ShelfItem,
-        title: &str,
-        duplicate: bool,
+        title: String,
         index: usize,
         item_count: usize,
     ) -> gtk::ListBoxRow {
@@ -37,13 +104,6 @@ impl Ui {
         content.set_margin_end(4);
 
         let icon = item_icon(&item.path);
-        let mut title = title.to_owned();
-        if !item.managed
-            && duplicate
-            && let Some(parent) = item.path.parent().and_then(Path::file_name)
-        {
-            title = format!("{} · {title}", parent.to_string_lossy());
-        }
         let name = gtk::Label::new(None);
         name.set_hexpand(true);
         // `halign: Start` would shrink the label to its natural width and
@@ -133,9 +193,7 @@ impl Ui {
         content.append(&name);
         content.append(&actions);
         row.set_child(Some(&content));
-        // A file may move away and back in Files without a shelf edit.
-        // Check it on interaction and when coming back to a missing row,
-        // without keeping a filesystem monitor for every shelf item.
+        // Also check on interaction for filesystems without notifications.
         let update_name = {
             let title = title.clone();
             // At large font sizes, prefer wrapping before a short file
@@ -195,8 +253,16 @@ impl Ui {
         ]);
         {
             let ui = self.clone();
-            let path = item.path.clone();
-            preview.connect_clicked(move |_| ui.preview_path(&path));
+            preview.connect_clicked(move |_| {
+                let Some(index) = ui.item_index(id) else {
+                    return;
+                };
+                if !ui.selected.borrow().contains(&id) {
+                    ui.focus_row(index, false);
+                }
+                let path = ui.model.borrow().items()[index].path.clone();
+                ui.preview_path(&path);
+            });
         }
         {
             let ui = self.clone();
@@ -213,7 +279,7 @@ impl Ui {
             let ui = self.clone();
             remove.connect_clicked(move |_| ui.remove_item(id));
         }
-        attach_context_menu(&content, self, item.id, item.path.clone());
+        attach_context_menu(&content, self, item.id);
         add_drag_source(&content, self, Some(item.id));
         row
     }
@@ -306,6 +372,9 @@ pub(super) fn item_icon(path: &Path) -> gtk::Widget {
                     let Ok((bytes, _)) = file.load_bytes_future().await else {
                         return;
                     };
+                    if picture.root().is_none() {
+                        return;
+                    }
                     let Ok(texture) = gdk::Texture::from_bytes(&bytes) else {
                         return;
                     };
@@ -343,7 +412,7 @@ pub(super) fn item_icon(path: &Path) -> gtk::Widget {
     image.upcast()
 }
 
-fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid, path: PathBuf) {
+fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid) {
     // Build a menu only for the row the user actually opens. Hundreds
     // of shelf rows should not mean hundreds of hidden popovers.
     let ui = Rc::downgrade(ui);
@@ -358,7 +427,6 @@ fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid, pa
             ui.focus_row(index, false);
         }
         let count = ui.selected.borrow().len();
-        let managed = ui.model.borrow().items()[index].managed;
         let popover = gtk::Popover::new();
         popover.set_parent(&parent);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
@@ -383,33 +451,39 @@ fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid, pa
             action(&format!("{} ({count})", tr("remove_item")))
                 .connect_clicked(move |_| ui.remove_selected());
         } else {
+            let row = ui.model.borrow().items()[index].clone();
             let open = action(tr("open"));
-            let exists = path.exists();
+            let exists = row.is_available();
             open.set_sensitive(exists);
-            let item = path.clone();
+            let item = row.clone();
             let owner = ui.clone();
             open.connect_clicked(move |_| {
-                if item.exists() {
-                    open_path(&item);
+                if item.is_available() {
+                    open_path(&item.path);
                 } else {
-                    owner.report_missing(&item);
+                    owner.report_missing(&item.path);
                 }
             });
-            let item = path.clone();
+            let item = row.path.clone();
             action(tr("reveal")).connect_clicked(move |_| {
                 if let Some(parent) = item.parent() {
                     open_path(parent);
                 }
             });
-            let copy = action(tr(if managed { "copy_content" } else { "copy_path" }));
-            copy.set_sensitive(!managed || exists);
-            let item = path.clone();
+            let copy = action(tr(if row.managed {
+                "copy_content"
+            } else {
+                "copy_path"
+            }));
+            copy.set_sensitive(exists);
             let owner = ui.clone();
             copy.connect_clicked(move |_| {
-                if managed {
+                if row.managed {
                     owner.copy_selected();
+                } else if !row.is_available() {
+                    owner.report_missing(&row.path);
                 } else if let Some(display) = gdk::Display::default() {
-                    display.clipboard().set_text(&item.to_string_lossy());
+                    display.clipboard().set_text(&row.path.to_string_lossy());
                 }
             });
             action(tr("remove_item")).connect_clicked(move |_| ui.remove_item(id));

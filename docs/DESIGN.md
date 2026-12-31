@@ -253,6 +253,15 @@ forward their command line to the primary instance.
 
 - Model: the Rust `ShelfModel` is the single source of truth; UI mutations
   refresh the list and hide the shelf when it becomes empty.
+- Files and folders remain references. While Yeet runs, a GIO monitor per
+  parent directory reports moves and removals. On Linux an `O_PATH` handle
+  can identify a local move when the destination directory is unwatched.
+  Coalescing events keeps a save by atomic replacement at the original path.
+  If the path disappears and the destination is unknown or in the trash,
+  the reference can be restored for five minutes after the user puts the
+  original back. Filesystems without change notifications and moves made
+  while Yeet is closed may require adding the file again. Managed snippets
+  stay outside this tracking.
 - Persistence: atomically replaced JSON in the platform project data directory
   (`~/.local/share` semantics on Linux, `%LOCALAPPDATA%` on Windows); items
   restored on launch; snippet temp files live in an app-owned dir and are

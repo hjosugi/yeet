@@ -10,21 +10,18 @@ use yeet::i18n::tr;
 
 impl Ui {
     pub(super) fn preview_path(&self, path: &Path) {
-        if !path.exists() {
-            self.report_missing(path);
-            return;
-        }
-        let item = self
+        let Some(item) = self
             .model
             .borrow()
             .items()
             .iter()
-            .find(|item| item.path == path)
-            .cloned();
-        let title = item
-            .as_ref()
-            .map(|item| item.display_name())
-            .unwrap_or_else(|| tr("preview").into());
+            .find(|item| item.path == path && item.is_available())
+            .cloned()
+        else {
+            self.report_missing(path);
+            return;
+        };
+        let title = item.display_name();
         let window = gtk::Window::builder()
             .title(&title)
             .default_width(720)
@@ -32,7 +29,19 @@ impl Ui {
             .transient_for(&self.shelf)
             .build();
         if is_image(path) {
-            window.set_child(Some(&picture(path, "Image preview")));
+            let Ok(texture) = gtk::gdk::Texture::from_file(&gio::File::for_path(path)) else {
+                let detail = if File::open(path).is_err() {
+                    tr("preview_unreadable")
+                } else {
+                    tr("preview_image_invalid")
+                };
+                self.show_message(tr("preview_failed"), &format!("{title}\n\n{detail}"));
+                return;
+            };
+            let image = gtk::Picture::for_paintable(&texture);
+            image.set_content_fit(gtk::ContentFit::Contain);
+            image.set_alternative_text(Some(&title));
+            window.set_child(Some(&image));
         } else if is_pdf(path) {
             match render_pdf_first_page(path) {
                 Ok(preview) => {
@@ -49,16 +58,24 @@ impl Ui {
                 }
             }
         } else if is_text(path) {
-            let text = match item.and_then(|item| item.source_uri) {
+            let text = match item.source_uri {
                 Some(uri) => uri,
                 None => match read_preview(path) {
                     Ok(text) => text,
                     Err(error) => {
-                        self.show_message(tr("preview_failed"), &error.to_string());
+                        eprintln!("yeet: preview unavailable for {}: {error}", path.display());
+                        self.show_message(
+                            tr("preview_failed"),
+                            &format!("{title}\n\n{}", tr("preview_unreadable")),
+                        );
                         return;
                     }
                 },
             };
+            if text.is_empty() {
+                self.show_message(tr("empty_file"), &title);
+                return;
+            }
             let view = gtk::TextView::new();
             view.set_editable(false);
             view.set_cursor_visible(false);

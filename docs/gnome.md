@@ -34,7 +34,7 @@ includes a separate zip for GNOME Shell 45–51. Updating Yeet alone leaves
 an older extension in place. Install or replace it under your own account.
 
 ```sh
-version=0.7.7
+version=0.7.8
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 archive="yeet-${version}-linux-gnome.shell-extension.zip"
 curl -fLO "$base/$archive"
@@ -75,6 +75,11 @@ filesystem and leave the test items unpinned.
    folder with Shift held before you start dragging to allow a move.
    Cancel another drag with Esc. Both the original and its shelf row
    should remain.
+4. Put two test files on the shelf. Pin one, rename it in Files and check
+   its new name on the shelf. Move it to the Trash. The other file should
+   still be usable. Undo the deletion in Files, then press Ctrl+Z on the
+   shelf within five minutes. The renamed file should return with its pin.
+   Pinning keeps the row after a drag. It does not back up the file.
 
 ## Global shortcut
 

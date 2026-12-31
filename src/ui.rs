@@ -1,5 +1,6 @@
 mod drag_source;
 mod drop_target;
+mod originals;
 mod preview;
 mod removal;
 mod rows;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use yeet::i18n::{Language, set_language, tr};
-use yeet::model::{AddReport, RemovedItems, ShelfModel};
+use yeet::model::{AddReport, ShelfItem, ShelfModel};
 use yeet::settings::{
     HotkeyBinding, MAX_SHELF_OPACITY, MIN_SHELF_OPACITY, SHELF_WIDTH, ScreenEdge, Settings, Theme,
 };
@@ -36,6 +37,7 @@ pub struct Ui {
     _hold: gio::ApplicationHoldGuard,
     app: gtk::Application,
     model: Rc<RefCell<ShelfModel>>,
+    originals: RefCell<originals::Originals>,
     settings: Rc<RefCell<Settings>>,
     shelf: gtk::ApplicationWindow,
     list: gtk::ListBox,
@@ -46,7 +48,11 @@ pub struct Ui {
     hide_button: gtk::Button,
     clear_button: gtk::Button,
     undo_button: gtk::Button,
-    removals: RefCell<Vec<(Uuid, RemovedItems)>>,
+    removals: RefCell<Vec<removal::Removal>>,
+    missing_notice: gtk::Box,
+    missing_name: gtk::Label,
+    missing_hint: gtk::Label,
+    restore_original: gtk::Button,
     pending_hide: Cell<Option<glib::SourceId>>,
     clipboard_button: gtk::Button,
     preferences_button: gtk::Button,
@@ -200,6 +206,27 @@ impl Ui {
         list.set_adjustment(Some(&scroll.vadjustment()));
         outer.append(&scroll);
 
+        let missing_notice = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        missing_notice.set_accessible_role(gtk::AccessibleRole::Status);
+        missing_notice.set_visible(false);
+        missing_notice.add_css_class("shelf-footer");
+        missing_notice.add_css_class("missing-hint");
+        let missing_name = gtk::Label::new(None);
+        missing_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        missing_name.set_max_width_chars(24);
+        missing_name.set_single_line_mode(true);
+        missing_name.set_xalign(0.0);
+        missing_notice.append(&missing_name);
+        let missing_hint = gtk::Label::new(None);
+        missing_hint.set_xalign(0.0);
+        missing_hint.set_wrap(true);
+        missing_hint.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        missing_hint.set_max_width_chars(24);
+        missing_notice.append(&missing_hint);
+        let restore_original = gtk::Button::with_label(tr("ready_to_restore"));
+        missing_notice.append(&restore_original);
+        outer.append(&missing_notice);
+
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         footer.add_css_class("shelf-footer");
         footer.set_accessible_role(gtk::AccessibleRole::Toolbar);
@@ -260,6 +287,7 @@ impl Ui {
             _hold: hold,
             app: app.clone(),
             model: Rc::new(RefCell::new(model)),
+            originals: RefCell::default(),
             settings: Rc::new(RefCell::new(settings)),
             shelf,
             list,
@@ -271,6 +299,10 @@ impl Ui {
             clear_button: clear.clone(),
             undo_button: undo.clone(),
             removals: RefCell::default(),
+            missing_notice,
+            missing_name,
+            missing_hint,
+            restore_original: restore_original.clone(),
             pending_hide: Cell::new(None),
             clipboard_button: clipboard.clone(),
             preferences_button: preferences.clone(),
@@ -298,6 +330,10 @@ impl Ui {
         {
             let ui = ui.clone();
             undo.connect_clicked(move |_| ui.restore_last());
+        }
+        {
+            let ui = ui.clone();
+            restore_original.connect_clicked(move |_| ui.restore_last());
         }
         {
             let ui = ui.clone();
@@ -521,11 +557,11 @@ impl Ui {
             self.selected.borrow_mut().clear();
         }
         let deduplicate_items = self.settings.borrow().deduplicate_items;
-        let added = match self
+        let result = self
             .model
             .borrow_mut()
-            .add_paths_report_with_deduplication(arguments.iter().cloned(), deduplicate_items)
-        {
+            .add_paths_report_with_deduplication(arguments.iter().cloned(), deduplicate_items);
+        let added = match result {
             Ok(report) => {
                 self.select_report(&report);
                 report.added > 0
@@ -732,6 +768,7 @@ impl Ui {
         }
         let model = self.model.borrow();
         let items = model.items();
+        self.originals.borrow_mut().sync(self, items);
         let removable = items.iter().filter(|item| !item.pinned).count();
         self.clear_button.set_sensitive(removable > 0);
         let clear_label = format!("{} ({removable})", tr("clear_unpinned"));
@@ -756,16 +793,8 @@ impl Ui {
         );
         self.count
             .update_property(&[gtk::accessible::Property::Label(&count_description)]);
-        let mut names = HashSet::new();
-        let mut duplicates = HashSet::new();
-        let titles: Vec<_> = items.iter().map(|item| item.display_name()).collect();
-        for title in &titles {
-            if !names.insert(title) {
-                duplicates.insert(title);
-            }
-        }
-        for (index, (item, title)) in items.iter().zip(&titles).enumerate() {
-            let row = self.item_row(item, title, duplicates.contains(title), index, items.len());
+        for (index, (item, title)) in items.iter().zip(rows::display_titles(items)).enumerate() {
+            let row = self.item_row(item, title, index, items.len());
             self.list.append(&row);
             if selected_snapshot.contains(&item.id) {
                 self.list.select_row(Some(&row));
@@ -789,6 +818,7 @@ impl Ui {
 
     fn show(self: &Rc<Self>, monitor: Option<&gdk::Monitor>) {
         self.cancel_pending_hide();
+        self.update_recovery();
         match monitor {
             Some(monitor) => {
                 platform::set_shelf_monitor(&self.shelf, monitor, self.settings.borrow().edge)
@@ -915,6 +945,19 @@ impl Ui {
         }
     }
 
+    // A folder may not support change notifications, or a user may start
+    // dragging before a pending file event is delivered.
+    fn available_items<'a>(&self, mut items: Vec<&'a ShelfItem>) -> Vec<&'a ShelfItem> {
+        let first = items.first().copied();
+        items.retain(|item| item.is_available());
+        if items.is_empty()
+            && let Some(item) = first
+        {
+            self.report_missing(&item.path);
+        }
+        items
+    }
+
     fn copy_selected(&self) {
         let Some(display) = gdk::Display::default() else {
             return;
@@ -931,11 +974,8 @@ impl Ui {
             .iter()
             .filter(|item| ids.contains(&item.id))
             .collect();
+        let items = self.available_items(items);
         if items.is_empty() {
-            return;
-        }
-        if let Some(item) = items.iter().find(|item| !item.path.exists()) {
-            self.report_missing(&item.path);
             return;
         }
         if copy_snippets(&items, &display.clipboard()) {
@@ -1011,6 +1051,7 @@ impl Ui {
         gtk::AlertDialog::builder()
             .message(message)
             .detail(detail)
+            .buttons([tr("close")])
             .build()
             .show(Some(&self.shelf));
     }
@@ -1021,7 +1062,9 @@ impl Ui {
 
     fn focus_row(&self, index: usize, extend_selection: bool) {
         let Some(row) = self.list.row_at_index(index as i32) else {
-            if self.undo_button.get_visible() {
+            if self.restore_original.is_visible() {
+                self.restore_original.grab_focus();
+            } else if self.undo_button.get_visible() {
                 self.undo_button.grab_focus();
             } else {
                 self.list.grab_focus();
@@ -1116,6 +1159,7 @@ impl Ui {
         if report.added == 0 && report.duplicate_ids.is_empty() {
             return;
         }
+        self.forget_readded(&report.added_ids);
         let mut selected = self.selected.borrow_mut();
         selected.clear();
         if self.settings.borrow().stack_multi_drop {
@@ -1163,8 +1207,6 @@ impl Ui {
         self.empty
             .update_property(&[gtk::accessible::Property::Label(tr("empty_help"))]);
         self.hide_button.set_tooltip_text(Some(tr("hide_shelf")));
-        self.undo_button.set_tooltip_text(Some(tr("restore_items")));
-        set_button_accessibility(&self.undo_button, tr("restore_items"), "Ctrl+Z");
         self.clipboard_button
             .set_tooltip_text(Some(tr("capture_clipboard")));
         self.preferences_button
@@ -1310,7 +1352,9 @@ impl Ui {
             global_hotkey_error.set_text(&global_hotkey_error_text(&error));
             global_hotkey_error.set_visible(true);
         }
-        add_setting_row(&grid, 0, tr("summon_on_drag"), &summon_on_drag);
+        if watchable {
+            add_setting_row(&grid, 0, tr("summon_on_drag"), &summon_on_drag);
+        }
         add_setting_row(&grid, 1, tr("hide_when_empty"), &auto_hide);
         add_setting_row(&grid, 2, tr("restore_shelf"), &restore);
         add_setting_row(&grid, 3, tr("deduplicate_items"), &deduplicate_items);
@@ -1351,8 +1395,7 @@ impl Ui {
             hint.set_wrap(true);
             hint.set_xalign(0.);
             update(&hint, &edge);
-            grid.insert_row(1);
-            grid.attach(&hint, 0, 1, 2, 1);
+            grid.attach(&hint, 0, 0, 2, 1);
             edge.connect_selected_notify(move |edge| update(&hint, edge));
         }
         let scroll = gtk::ScrolledWindow::builder()
@@ -1655,10 +1698,27 @@ fn apply_theme(theme: Theme) {
     let Some(settings) = gtk::Settings::default() else {
         return;
     };
-    // GTK 4.8 exposes a dark preference but not the three-state color-scheme
-    // property added in later GTK releases. System and Light therefore clear
-    // the explicit dark preference, while Dark opts in everywhere.
-    settings.set_gtk_application_prefer_dark_theme(theme == Theme::Dark);
+    // Discover the 4.20 setting at runtime so packages can still use GTK 4.10.
+    const SCHEME: &str = "gtk-interface-color-scheme";
+    if let Some(property) = settings.find_property(SCHEME) {
+        let nick = match theme {
+            Theme::System => return settings.reset_property(SCHEME),
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+        };
+        if let Some(value) = glib::EnumClass::with_type(property.value_type())
+            .and_then(|values| values.to_value_by_nick(nick))
+        {
+            settings.set_property_from_value(SCHEME, &value);
+            return;
+        }
+    }
+    let dark = match theme {
+        Theme::System => std::env::var("APPIMAGE_GTK_THEME").is_ok_and(|s| s.ends_with(":dark")),
+        Theme::Dark => true,
+        Theme::Light => false,
+    };
+    settings.set_gtk_application_prefer_dark_theme(dark);
 }
 
 fn install_keyboard(ui: &Rc<Ui>) {
@@ -1842,6 +1902,7 @@ fn install_css() {
          .drag-preview { padding: 8px; border-radius: 10px; background: @theme_bg_color; border: 1px solid @theme_selected_bg_color; }\n\
          .drag-count { min-width: 20px; min-height: 20px; border-radius: 10px; color: @theme_selected_fg_color; background: @theme_selected_bg_color; font-weight: bold; }\n\
          .shelf-footer, .stack-handle, .yeet-shelf .boxed-list > label { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
+         .missing-hint { padding: 4px 8px; }\n\
          .boxed-list row { background: alpha(@theme_base_color, 0.90); border-radius: 8px; margin-bottom: 3px; transition: 160ms ease-in-out; }\n\
          .row-actions { opacity: 0.72; transition: opacity 160ms ease-in-out; }\n\
          .row-actions.has-pin, .row-actions.actions-revealed, .boxed-list row:selected .row-actions { opacity: 1; }\n\

@@ -86,11 +86,8 @@ pub(super) fn add_drag_source(
             }
             let model = ui.model.borrow();
             let items = drag_items(model.items(), &ui.selected.borrow(), source_id);
+            let items = ui.available_items(items);
             if items.is_empty() {
-                return None;
-            }
-            if let Some(missing) = items.iter().find(|item| !item.path.exists()) {
-                ui.report_missing(&missing.path);
                 return None;
             }
             // Files can choose MOVE based on whether it already knows the
@@ -297,6 +294,7 @@ mod tests {
         fs::write(&path, "hello from Yeet").unwrap();
         let item = ShelfItem {
             id: Uuid::new_v4(),
+            original: None,
             path,
             name: Some("hello from Yeet".to_owned()),
             pinned: false,
@@ -349,6 +347,7 @@ mod tests {
         fs::write(&path, b"png bytes").unwrap();
         let item = ShelfItem {
             id: Uuid::new_v4(),
+            original: None,
             path,
             name: Some("Image snippet".to_owned()),
             pinned: false,

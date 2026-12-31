@@ -1,17 +1,74 @@
 use crate::atomic_file::write_atomic;
 use crate::uri::is_web_uri;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use uuid::Uuid;
+
+/// A short-lived undo entry must not grant a different file the previous
+/// file's name, pin and selection just because the path was reused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(windows)]
+    file_id: Option<(u32, u64)>,
+    created: Option<SystemTime>,
+}
+
+impl FileIdentity {
+    // NTFS can reuse a creation time for a new file of the same name.
+    // Query only the identity, including for directories and links.
+    #[cfg(windows)]
+    fn windows_id(path: &Path) -> Option<(u32, u64)> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            GetFileInformationByHandle,
+        };
+        let file = fs::File::options()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the handle until after the call. info is a
+        // writable, correctly aligned output structure.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Some((info.dwVolumeSerialNumber, index))
+    }
+
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let metadata = path.symlink_metadata().ok()?;
+        Some(Self {
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+            #[cfg(windows)]
+            file_id: Self::windows_id(path),
+            created: metadata.created().ok(),
+        })
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ShelfItem {
     #[serde(default = "Uuid::new_v4")]
     pub id: Uuid,
     pub path: PathBuf,
+    /// Session-only. A persisted path may be on a different mount at login.
+    #[serde(skip)]
+    pub original: Option<FileIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default)]
@@ -25,6 +82,14 @@ pub struct ShelfItem {
 }
 
 impl ShelfItem {
+    pub fn is_available(&self) -> bool {
+        if self.managed {
+            self.path.exists()
+        } else {
+            self.original.is_some() && FileIdentity::read(&self.path) == self.original
+        }
+    }
+
     pub fn display_name(&self) -> String {
         if let Some(name) = &self.name {
             return name.clone();
@@ -94,6 +159,17 @@ impl RemovedItems {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub fn items(&self) -> impl ExactSizeIterator<Item = &ShelfItem> {
+        self.0.iter().map(|(_, item)| item)
+    }
+
+    /// Explicitly shelving a file at a missing path supersedes the old
+    /// recovery prompt. Never transfer a pin to the newly added file.
+    pub fn forget_readded(&mut self, paths: &HashSet<&Path>) {
+        self.0
+            .retain(|(_, item)| item.managed || !paths.contains(item.path.as_path()));
+    }
 }
 
 impl ShelfModel {
@@ -123,7 +199,13 @@ impl ShelfModel {
         let mut items: Vec<ShelfItem> = serde_json::from_slice(&data)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let stored_count = items.len();
-        items.retain(|item| item.path.exists());
+        items.retain_mut(|item| {
+            if item.managed {
+                return item.path.exists();
+            }
+            item.original = FileIdentity::read(&item.path);
+            item.original.is_some()
+        });
         let missing_count = stored_count - items.len();
         if missing_count > 0 {
             eprintln!("yeet: removed {missing_count} missing persisted item(s)");
@@ -207,6 +289,7 @@ impl ShelfModel {
                 0,
                 ShelfItem {
                     id,
+                    original: FileIdentity::read(&path),
                     path,
                     name: None,
                     pinned: false,
@@ -269,6 +352,60 @@ impl ShelfModel {
         Ok(RemovedItems(removed))
     }
 
+    /// Apply a batch of external moves and losses in one save. Only user
+    /// files follow a move. A clip must never acquire ownership of another
+    /// file, since discarding the clip would then unlink that file.
+    pub fn update_originals(
+        &mut self,
+        changes: &HashMap<PathBuf, Option<PathBuf>>,
+        deduplicate_items: bool,
+    ) -> io::Result<RemovedItems> {
+        let previous = std::mem::take(&mut self.items);
+        let mut removed = Vec::new();
+        let mut pinned = HashSet::new();
+        // Some monitors report only the source of a rename. A destination
+        // row that survives deduplication must point to the incoming file.
+        let destinations: HashSet<_> = changes.values().flatten().collect();
+        for (index, mut item) in previous.iter().cloned().enumerate() {
+            if !item.managed
+                && let Some(destination) = changes.get(&item.path)
+            {
+                let Some(path) = destination else {
+                    removed.push((index, item));
+                    continue;
+                };
+                let identity = FileIdentity::read(path);
+                if identity.is_none() || (path != &item.path && identity != item.original) {
+                    removed.push((index, item));
+                    continue;
+                }
+                item.path.clone_from(path);
+                item.original = identity;
+            } else if !item.managed && destinations.contains(&item.path) {
+                item.original = FileIdentity::read(&item.path);
+            }
+            if deduplicate_items && !item.managed && item.pinned {
+                pinned.insert(comparison_path(&item.path));
+            }
+            self.items.push(item);
+        }
+        if deduplicate_items {
+            deduplicate(&mut self.items);
+            for item in &mut self.items {
+                if !item.managed && pinned.contains(&comparison_path(&item.path)) {
+                    item.pinned = true;
+                }
+            }
+        }
+        if self.items != previous
+            && let Err(error) = self.save()
+        {
+            self.items = previous;
+            return Err(error);
+        }
+        Ok(RemovedItems(removed))
+    }
+
     /// Restore references only. Never move a file back from its destination
     /// or recreate a missing original. Leave missing paths in the same undo
     /// entry so the user can undo a move in Files and try again.
@@ -286,7 +423,7 @@ impl ShelfModel {
             .map(|item| comparison_path(&item.path))
             .collect();
         for (index, item) in &removed.0 {
-            if !item.path.exists() {
+            if !item.is_available() {
                 pending.push((*index, item.clone()));
                 continue;
             }
@@ -458,6 +595,7 @@ impl ShelfModel {
             0,
             ShelfItem {
                 id,
+                original: None,
                 path,
                 name: Some(name),
                 pinned: false,
@@ -596,6 +734,111 @@ fn ensure_unique_ids(items: &mut [ShelfItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_and_missing_originals_keep_their_positions_pins_and_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let state = dir.join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let new = dir.join("名前変更 🍵");
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        model.add_paths([a.clone(), b.clone()]).unwrap();
+        model.toggle_pinned(0).unwrap();
+        model.toggle_pinned(1).unwrap();
+        model.add_text("keep the clip").unwrap();
+        let mut expected = model.items.clone();
+        fs::rename(&a, &new).unwrap();
+        let trashed = dir.join("trash");
+        fs::rename(&b, &trashed).unwrap();
+        let changes = HashMap::from([
+            (a, Some(new.clone())),
+            (b.clone(), None),
+            (expected[0].path.clone(), None),
+        ]);
+        let mut removed = model.update_originals(&changes, true).unwrap();
+        expected[2].path = new;
+        assert_eq!(
+            model.items(),
+            [&expected[0], &expected[2]].map(Clone::clone)
+        );
+        assert_eq!(
+            ShelfModel::load(state.clone()).unwrap().items(),
+            model.items()
+        );
+        assert!(model.restore(&mut removed, true).unwrap().is_empty());
+        fs::write(&b, "a different file at the same path").unwrap();
+        assert!(model.restore(&mut removed, true).unwrap().is_empty());
+        assert!(!removed.is_empty());
+        fs::remove_file(&b).unwrap();
+        fs::rename(trashed, &b).unwrap();
+        assert_eq!(model.restore(&mut removed, true).unwrap(), [expected[1].id]);
+        assert_eq!(ShelfModel::load(state).unwrap().items(), expected);
+    }
+
+    #[test]
+    fn moving_onto_a_listed_path_respects_deduplication_and_keeps_the_pin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let source = dir.join("source");
+        let target = dir.join("target");
+        for dedup in [true, false] {
+            fs::write(&source, "new").unwrap();
+            fs::write(&target, "old").unwrap();
+            let mut model = ShelfModel::in_memory();
+            model.add_paths([source.clone(), target.clone()]).unwrap();
+            model.toggle_pinned(1).unwrap();
+            fs::rename(&source, &target).unwrap();
+            let changes = HashMap::from([(source.clone(), Some(target.clone()))]);
+            assert!(model.update_originals(&changes, dedup).unwrap().is_empty());
+            assert_eq!(model.items.len(), if dedup { 1 } else { 2 });
+            assert!(model.items.last().unwrap().pinned);
+            assert!(model.items.iter().all(|i| i.path == target));
+            assert!(model.items.iter().all(ShelfItem::is_available));
+        }
+    }
+
+    #[test]
+    fn reusing_the_path_does_not_make_a_different_file_available() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("agenda.txt");
+        fs::write(&path, "original").unwrap();
+        let mut model = ShelfModel::in_memory();
+        model.add_paths([path.clone()]).unwrap();
+        let item = &model.items()[0];
+        assert!(item.is_available());
+        #[cfg(windows)]
+        assert!(item.original.unwrap().file_id.is_some());
+        let moved = tmp.path().join("final.txt");
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, "different").unwrap();
+        assert!(!item.is_available());
+        fs::remove_file(&path).unwrap();
+        fs::rename(moved, path).unwrap();
+        assert!(item.is_available());
+    }
+
+    #[test]
+    fn failed_save_rolls_back_both_moved_and_missing_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        let mut model = ShelfModel::in_memory();
+        model.add_paths([a.clone(), b]).unwrap();
+        let before = model.items.clone();
+        model.state_path = Some(a.join("not-a-directory"));
+        let changes = HashMap::from([
+            (before[0].path.clone(), Some(dir.path().join("new"))),
+            (before[1].path.clone(), None),
+        ]);
+        assert!(model.update_originals(&changes, true).is_err());
+        assert_eq!(model.items, before);
+    }
 
     #[test]
     fn a_single_managed_item_reports_whether_it_was_added() {

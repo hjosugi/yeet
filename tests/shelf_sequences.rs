@@ -1,19 +1,22 @@
 //! Replay a mixture of shelf operations against a plain list of expected
 //! paths, pins and IDs. A failure names the seed and step for reproduction.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use yeet::model::ShelfModel;
+
+fn picker(mut bits: u64) -> impl FnMut(usize) -> usize {
+    move |limit| {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        (bits % limit as u64) as usize
+    }
+}
 
 #[test]
 fn original_files_and_shelf_order_survive_mixed_operations() {
     for seed in [64, 65, 66, 732] {
-        let mut bits = seed as u64;
-        let mut pick = |limit: usize| {
-            bits ^= bits << 13;
-            bits ^= bits >> 7;
-            bits ^= bits << 17;
-            (bits % limit as u64) as usize
-        };
+        let mut pick = picker(seed);
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<_> = (0..12)
             .map(|i| {
@@ -91,6 +94,77 @@ fn original_files_and_shelf_order_survive_mixed_operations() {
         }
         for (i, path) in paths.iter().enumerate() {
             assert_eq!(fs::read(path).unwrap(), vec![i as u8; i], "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn undo_tracks_originals_through_renames_partial_restores_and_reused_names() {
+    for seed in [78, 205, 1667, 9075] {
+        let mut pick = picker(seed);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let mut model = ShelfModel::in_memory();
+        let mut expected = Vec::new();
+        for i in 0..8 {
+            let path = dir.join(i.to_string());
+            fs::write(&path, [i]).unwrap();
+            let id = model.add_paths_report([path.clone()]).unwrap().added_ids[0];
+            expected.insert(0, (path, id, false, i));
+        }
+        for step in 0..500 {
+            let case = format!("seed {seed}, step {step}");
+            let count = expected.len();
+            let index = pick(count);
+            let (path, _, pinned, _) = &mut expected[index];
+            match pick(4) {
+                0 => {
+                    model.toggle_pinned(index).unwrap();
+                    *pinned = !*pinned;
+                }
+                1 => {
+                    let new = dir.join(format!("改名 {step}"));
+                    fs::rename(&*path, &new).unwrap();
+                    let changes = HashMap::from([(path.clone(), Some(new.clone()))]);
+                    assert!(
+                        model.update_originals(&changes, true).unwrap().is_empty(),
+                        "{case}"
+                    );
+                    *path = new;
+                }
+                _ => {
+                    let trash = dir.join("trash");
+                    fs::rename(&*path, &trash).unwrap();
+                    let mut batch = if pick(2) == 0 {
+                        model.detach(|_| true).unwrap()
+                    } else {
+                        model
+                            .update_originals(&HashMap::from([(path.clone(), None)]), true)
+                            .unwrap()
+                    };
+                    if pick(2) == 0 {
+                        fs::write(&*path, "different").unwrap();
+                    }
+                    model.restore(&mut batch, true).unwrap();
+                    assert_eq!(batch.items().len(), 1, "{case}");
+                    assert_eq!(model.items().len(), count - 1, "{case}");
+                    if path.exists() {
+                        fs::remove_file(&*path).unwrap();
+                    }
+                    fs::rename(trash, &*path).unwrap();
+                    model.restore(&mut batch, true).unwrap();
+                    assert!(batch.is_empty(), "{case}");
+                }
+            }
+            assert_eq!(model.items().len(), expected.len(), "{case}");
+            for (item, (path, id, pinned, content)) in model.items().iter().zip(&expected) {
+                assert_eq!(
+                    (&item.path, item.id, item.pinned),
+                    (path, *id, *pinned),
+                    "{case}"
+                );
+                assert_eq!(fs::read(path).unwrap(), [*content], "{case}");
+            }
         }
     }
 }

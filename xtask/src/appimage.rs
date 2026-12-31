@@ -53,6 +53,11 @@ pub fn build(version: &str) -> Result<()> {
     fs::create_dir_all(&tools)?;
     let linuxdeploy = ensure_tool(&tools, "linuxdeploy-x86_64.AppImage", LINUXDEPLOY_URL)?;
     let gtk_plugin = ensure_tool(&tools, "linuxdeploy-plugin-gtk.sh", GTK_PLUGIN_URL)?;
+    // Keep the downloaded plugin intact. Give our copy its own name so
+    // linuxdeploy cannot pick up the original from its own directory.
+    let plugin = tools.join("linuxdeploy-plugin-yeetgtk.sh");
+    fs::write(&plugin, native_gtk_plugin(&fs::read_to_string(gtk_plugin)?))?;
+    make_executable(&plugin)?;
 
     let output_name = format!("yeet-{version}-linux-x86_64.AppImage");
     println!("Bundling the GTK runtime with linuxdeploy…");
@@ -60,13 +65,13 @@ pub fn build(version: &str) -> Result<()> {
         .current_dir(target_dir()?.join("xtask"))
         // linuxdeploy discovers plugins from PATH by their file name.
         .env("PATH", prepend_path(&tools)?)
-        .env("OUTPUT", &output_name)
+        .env("LDAI_OUTPUT", &output_name)
         // Extract rather than mount: CI containers have no FUSE.
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
         .arg("--appdir")
         .arg(&appdir)
         .arg("--plugin")
-        .arg("gtk")
+        .arg("yeetgtk")
         .arg("--desktop-file")
         .arg(appdir.join("usr/share/applications/io.github.hjosugi.Yeet.desktop"))
         .arg("--icon-file")
@@ -80,13 +85,36 @@ pub fn build(version: &str) -> Result<()> {
     if !status.success() {
         return Err("linuxdeploy failed to build the AppImage".into());
     }
-    let _ = gtk_plugin;
 
     let produced = target_dir()?.join("xtask").join(&output_name);
     let destination = dist_dir()?.join(&output_name);
     move_file(&produced, &destination)?;
     println!("{}", destination.display());
     Ok(())
+}
+
+// The generated AppRun hook forces X11 and locks GTK to its initial theme.
+// Pass its desktop preference through for older GTK, leaving explicit
+// backend and theme choices to GTK and the user.
+fn native_gtk_plugin(script: &str) -> String {
+    script
+        .split_inclusive('\n')
+        .map(
+            |line| match line.split('#').next().unwrap_or_default().trim() {
+                "export GDK_BACKEND=x11" => "",
+                "export GTK_THEME=\"$APPIMAGE_GTK_THEME\"" => "export APPIMAGE_GTK_THEME\n",
+                _ => line,
+            },
+        )
+        .collect()
+}
+
+#[test]
+fn leave_backend_and_theme_selection_to_gtk_and_the_user() {
+    let before = "export GTK_THEME=\"$APPIMAGE_GTK_THEME\" # default\nexport GDK_BACKEND=x11 # force X11\nexport APPDIR=x";
+    let after = "export APPIMAGE_GTK_THEME\nexport APPDIR=x";
+    assert_eq!(native_gtk_plugin(before), after);
+    assert_eq!(native_gtk_plugin(after), after);
 }
 
 /// Move a file, falling back to copy-then-delete across filesystems.

@@ -56,6 +56,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y
           libgtk-4-dev libwayland-dev wayland-protocols
           meson ninja-build sway xvfb weston
+          patchelf desktop-file-utils librsvg2-dev libgdk-pixbuf-2.0-dev file
       - name: Build gtk4-layer-shell
         shell: bash
         run: |
@@ -99,6 +100,10 @@ jobs:
           test "$status" -eq 124
       - name: Layer-shell surface smoke test
         run: bash scripts/test-layer-shell-smoke.sh ./target/release/yeet
+      - name: Verify the packaged AppImage on Wayland
+        run: |
+          cargo xtask package appimage
+          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-layer-shell-smoke.sh ./dist/yeet-*-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: yeet-linux
