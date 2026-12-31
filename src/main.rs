@@ -19,7 +19,7 @@ const APP_ID: &str = "io.github.hjosugi.Yeet";
 const HELP: &str = "Usage: yeet [OPTIONS] [FILE...]\n\n\
 Native drag-and-drop shelf for Wayland and Windows.\n\n\
 Options:\n  --toggle   Show or hide the shelf\n  --clear    Remove unpinned items from the shelf\n  --hidden   Start without showing the shelf\n  --help     Show this help\n  --version  Show the version\n\n\
-Environment:\n  YEET_BACKEND  Force the shelf backend: layer-shell, x11, extension, plain\n  YEET_DEBUG    Trace desktop-portal integration on stderr\n";
+Environment:\n  YEET_BACKEND  Force the shelf backend: layer-shell, x11, extension, plain\n  YEET_DEBUG    Trace desktop integration on stderr\n";
 
 fn main() -> glib::ExitCode {
     // Before anything else, so a failure on the way to the first window has

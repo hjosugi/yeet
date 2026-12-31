@@ -763,7 +763,8 @@ fn keep_as_named(named: &Path, resolved: PathBuf) -> PathBuf {
     if redirected { named } else { resolved }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// Copy a file, or a folder with everything in it, to a path not yet taken.
+pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     if !from.is_dir() {
         return fs::copy(from, to).map(drop);
     }

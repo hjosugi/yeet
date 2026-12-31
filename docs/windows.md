@@ -5,8 +5,13 @@ cannot read theirs on a drop, so Yeet talks to OLE itself
 (`src/platform/win32_dnd.rs`): `SHDoDragDrop` to drag off the shelf, its own
 `IDropTarget` to receive, and the OLE clipboard. A drop may carry a file list,
 virtual files (mail attachments, files inside a ZIP folder), a link, text or an
-image. Virtual files and images are saved as copies Yeet owns. Topmost
-tool-window styles come from the `windows` crate.
+image. Virtual files and images are saved as copies Yeet owns, and so are files
+another program hands over from the temporary folder (Firefox does this with a
+dragged picture, and removes the file afterwards). A path that goes through a
+junction, symbolic link, `subst` or mapped drive is kept as it was named, so
+dragging the item on moves what was shelved and not what it points to. Set
+`YEET_DEBUG` to print the formats each drop offers. Topmost tool-window styles
+come from the `windows` crate.
 
 The global shelf shortcut uses `RegisterHotKey` on a message-only window of
 Yeet's own, because GTK does not pass thread messages on. Its configurable
@@ -99,8 +104,9 @@ Windows-target compilation and CI do not replace these runtime checks; the
 following tray, hotkey, focus, and installer checks remain real-machine work.
 
 - Explorer → edge strip → shelf works for one file, many files and a folder.
-- A file inside a ZIP folder, a mail attachment, a browser image and selected
-  text all drop onto the shelf.
+- A file inside a ZIP folder, a mail attachment, a browser image (Firefox and a
+  Chromium browser) and selected text all drop onto the shelf.
+- A browser accepts a shelved file as an upload and a snippet in a text box.
 - A folder above a shelved file can still be renamed in Explorer.
 - Starting a drag in Explorer reveals the shelf without going near the strip,
   and the same holds for a browser, Office and the desktop. Repeat with

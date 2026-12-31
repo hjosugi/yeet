@@ -19,10 +19,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM,
-    STGMEDIUM_0, TYMED_GDI, TYMED_HGLOBAL, TYMED_ISTREAM,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IDataObject,
+    STGMEDIUM, STGMEDIUM_0, TYMED_GDI, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
-use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -190,6 +190,11 @@ impl IDropTarget_Impl for DropTarget_Impl {
             let _ = unsafe { helper.Drop(data, &to_point(point), chosen) };
         }
         (self.handler.leave)();
+        if std::env::var_os("YEET_DEBUG").is_some()
+            && let Some(data) = data.as_ref()
+        {
+            trace_formats(data);
+        }
         // The data object is only usable during this call, so read it now.
         let incoming = data.as_ref().and_then(read);
         match incoming {
@@ -207,6 +212,27 @@ fn registered(name: &str) -> u16 {
     let name = HSTRING::from(name);
     // Registered formats are 0xC000..0xFFFF, so the value fits.
     unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) as u16 }
+}
+
+/// `YEET_DEBUG` output: what a source offered, for when a drop is not taken.
+fn trace_formats(data: &IDataObject) {
+    let Ok(formats) = (unsafe { data.EnumFormatEtc(DATADIR_GET.0 as u32) }) else {
+        return;
+    };
+    let mut one = [FORMATETC::default()];
+    while unsafe { formats.Next(&mut one, None) }.0 == 0 {
+        let format = one[0].cfFormat;
+        let mut name = [0u16; 128];
+        let length = unsafe { GetClipboardFormatNameW(u32::from(format), &mut name) };
+        let name = match usize::try_from(length) {
+            Ok(length) if length > 0 => String::from_utf16_lossy(&name[..length]),
+            _ => format!("format {format}"),
+        };
+        eprintln!(
+            "yeet: drop offers {name} (tymed {}, index {})",
+            one[0].tymed, one[0].lindex
+        );
+    }
 }
 
 fn request(format: u16) -> FORMATETC {
@@ -375,6 +401,44 @@ fn files(data: &IDataObject) -> Option<Vec<PathBuf>> {
     })
 }
 
+fn is_temporary(path: &Path) -> bool {
+    let full =
+        |path: &Path| std::fs::canonicalize(path).map(|path| path.to_string_lossy().to_lowercase());
+    match (full(path), full(&std::env::temp_dir())) {
+        (Ok(path), Ok(temporary)) => path.starts_with(&format!(r"{temporary}\")),
+        _ => false,
+    }
+}
+
+/// A new folder for files that are about to become Yeet's own copies.
+fn staging_folder() -> PathBuf {
+    std::env::temp_dir()
+        .join("yeet")
+        .join("incoming")
+        .join(uuid::Uuid::new_v4().to_string())
+}
+
+fn stage_copies(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let staging = staging_folder();
+    std::fs::create_dir_all(&staging).ok()?;
+    let copies: Option<Vec<_>> = paths
+        .iter()
+        .map(|path| {
+            let copy = staging.join(path.file_name()?);
+            // Two sources of the same name stay references.
+            if copy.exists() {
+                return None;
+            }
+            yeet::model::copy_tree(path, &copy).ok()?;
+            Some(copy)
+        })
+        .collect();
+    if copies.is_none() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    copies
+}
+
 /// A file name a source supplied, reduced to something that stays where it is
 /// put.
 fn safe_name(name: &str) -> Option<String> {
@@ -460,10 +524,7 @@ fn virtual_files(data: &IDataObject) -> Option<Vec<PathBuf>> {
     let count = u32::from_le_bytes(group.get(..4)?.try_into().ok()?) as usize;
     // A link drag also describes a shortcut file; the URL says more.
     let skip_shortcuts = offers(data, registered("UniformResourceLocatorW"));
-    let staging = std::env::temp_dir()
-        .join("yeet")
-        .join("incoming")
-        .join(uuid::Uuid::new_v4().to_string());
+    let staging = staging_folder();
     let size_of_entry = std::mem::size_of::<FILEDESCRIPTORW>();
     let mut tops: Vec<PathBuf> = Vec::new();
     for index in 0..count {
@@ -549,6 +610,15 @@ fn bitmap_file(dib: &[u8]) -> Option<Vec<u8>> {
 /// Text comes before pictures: a word processor offers both, and means text.
 pub fn read(data: &IDataObject) -> Option<Incoming> {
     if let Some(files) = files(data) {
+        // A browser dragging a picture, or an archiver, hands over files it
+        // has just written to the temporary folder and removes them later, so
+        // keep a copy. Explorer's own drags carry a shell ID list.
+        if !offers(data, registered("Shell IDList Array"))
+            && files.iter().all(|path| is_temporary(path))
+            && let Some(copies) = stage_copies(&files)
+        {
+            return Some(Incoming::Copies(copies));
+        }
         return Some(Incoming::Files(files));
     }
     if let Some(copies) = virtual_files(data) {
@@ -863,6 +933,19 @@ mod tests {
         assert_eq!(file.len(), 14 + 40 + pixels.len());
     }
 
+    #[test]
+    fn temporary_files_from_other_programs_are_copied_first() {
+        initialize();
+        let folder = tempfile::tempdir().unwrap();
+        let image = folder.path().join("pic.png");
+        std::fs::write(&image, b"png").unwrap();
+        assert!(is_temporary(&image));
+        assert!(!is_temporary(&std::env::current_exe().unwrap()));
+        let staged = stage_copies(std::slice::from_ref(&image)).unwrap();
+        std::fs::remove_file(&image).unwrap();
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"png");
+        std::fs::remove_dir_all(staged[0].parent().unwrap()).unwrap();
+    }
     #[test]
     fn a_source_that_only_moves_is_refused() {
         assert_eq!(choose_effect(DROPEFFECT_MOVE), DROPEFFECT_NONE);
