@@ -1,3 +1,4 @@
+mod count;
 mod drag_source;
 mod drop_target;
 mod image;
@@ -67,7 +68,7 @@ pub struct Ui {
     preview_window: glib::WeakRef<gtk::Window>,
     suppress_row_hints: Cell<bool>,
     list: gtk::ListBox,
-    count: gtk::Label,
+    count: count::ShelfCount,
     footer: gtk::Box,
     move_handle: gtk::WindowHandle,
     drag_all: gtk::Label,
@@ -196,13 +197,7 @@ impl Ui {
         move_handle.add_css_class("shelf-grip");
         move_handle.set_cursor_from_name(Some("move"));
 
-        let count = gtk::Label::new(Some("0"));
-        // Separate the heading and number explicitly. Automatic wrapping
-        // makes GTK 4.14 disagree about toolbar height during the reveal.
-        count.set_hexpand(true);
-        count.set_xalign(0.0);
-        count.set_justify(gtk::Justification::Center);
-        count.set_accessible_role(gtk::AccessibleRole::Status);
+        let count = count::ShelfCount::new();
         let hide = gtk::Button::new();
         hide.add_css_class("flat");
         let handles = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
@@ -347,7 +342,7 @@ impl Ui {
         let undo_slot = gtk::Stack::new();
         undo_slot.add_named(&gtk::Box::default(), Some("empty"));
         undo_slot.add_named(&undo, Some("undo"));
-        footer.append(&count);
+        footer.append(&count.widget);
         footer.append(&undo_slot);
         footer.append(&hide);
         footer.append(&clipboard);
@@ -893,31 +888,7 @@ impl Ui {
                 drag_source::selection_hint(&items),
             )
         };
-        let mut description = if count == 0 {
-            yeet::i18n::shelf_count(total)
-        } else {
-            tr("selection_count")
-                .replace("{selected}", &count.to_string())
-                .replace("{total}", &total.to_string())
-        };
-        if let Some(hint) = hint {
-            description.push('\n');
-            description.push_str(hint);
-        }
-        if count > 1 && count < total {
-            description.push('\n');
-            description.push_str(tr("drag_selected_hint"));
-        }
-        self.count.set_tooltip_text(Some(&description));
-        self.count
-            .update_property(&[gtk::accessible::Property::Label(&description)]);
-        let (key, number) = if count == 0 {
-            ("shelf_total", total)
-        } else {
-            ("shelf_selected", count)
-        };
-        self.count
-            .set_text(&tr(key).replace("{count}", &number.to_string()));
+        self.count.update(count, total, hint);
         update_selection_accessibility(&self.list);
     }
 
@@ -934,10 +905,6 @@ impl Ui {
 
     fn update_shelf_actions(&self, items: &[ShelfItem]) {
         let removable = items.iter().filter(|item| !item.pinned).count();
-        // Reserve the longer heading even when the selection is empty.
-        // Ctrl+A must not shift the controls at large text sizes.
-        self.count
-            .set_width_chars((items.len().max(1).ilog10() as i32 + 3).max(6));
         self.clear_button.set_sensitive(removable > 0);
         // The selection count can be identical to the number of unpinned
         // items even when the two sets differ. Name the scope on the button.
