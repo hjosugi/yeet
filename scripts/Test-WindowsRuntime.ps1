@@ -303,6 +303,26 @@ function Test-ShelfVisible([uint32]$ProcessId) {
     ).Count -gt 0
 }
 
+function Test-WebPPreview([uint32]$ProcessId, [IntPtr]$Shelf, [string]$Name) {
+    # Send Space only to this shelf. The preview gets the filename as its
+    # title after GDK opens the image. A missing loader shows an error dialog.
+    $space = [IntPtr]::new(0x20)
+    if (-not [YeetNativeWindow]::Post($Shelf, 0x0100, $space, [IntPtr]::new(0x00390001)) -or
+        -not [YeetNativeWindow]::Post($Shelf, 0x0101, $space, [IntPtr]::new(0xC0390001L))) {
+        throw "Could not send Space to the shelf."
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        Start-Sleep -Milliseconds 100
+        $windows = Get-ProcessWindows -ProcessId $ProcessId
+        if ($windows | Where-Object { $_.Visible -and $_.Title -eq $Name }) {
+            Write-Host "Verified the portable WebP preview for $Name."
+            return
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "No preview for $Name. Check the WebP loader and its DLLs. Windows found: $($windows.Title -join ', ')"
+}
+
 function Wait-EdgesReady([System.Diagnostics.Process]$Process, [int]$MonitorCount, [DateTime]$Deadline) {
     do {
         Start-Sleep -Milliseconds 250
@@ -402,11 +422,13 @@ function Wait-ShelfVisibility([uint32]$ProcessId, [bool]$Visible, [DateTime]$Dea
 $executablePath = (Resolve-Path -LiteralPath $Executable).Path
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "yeet-runtime-$([Guid]::NewGuid().ToString('N'))"
 $profileRoot = Join-Path $testRoot "profile"
-$sampleFile = Join-Path $testRoot "runtime check.txt"
+$sampleFile = Join-Path $testRoot "runtime check.webp"
 $process = $null
 
 New-Item -ItemType Directory -Path $profileRoot -Force | Out-Null
-Set-Content -LiteralPath $sampleFile -Value "Yeet Windows runtime verification" -Encoding utf8NoBOM
+# A 3 by 2 pixel lossless WebP. libwebp alone cannot load it through GDK.
+[IO.File]::WriteAllBytes($sampleFile, [Convert]::FromBase64String(
+    "UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAAAdQs86Uuf+BiOh/AAA="))
 
 # Keep the test deterministic and avoid touching the runner account's real
 # Yeet settings or persisted shelf.
@@ -496,14 +518,15 @@ try {
     # A second press within half a second would capture the clipboard.
     Start-Sleep -Milliseconds 1500
     Send-Hotkey $process.Id
-    [void](Wait-ShelfVisibility -ProcessId $process.Id -Visible $true `
-        -Deadline ([DateTime]::UtcNow.AddSeconds($TimeoutSeconds)))
+    $shownShelf = Wait-ShelfVisibility -ProcessId $process.Id -Visible $true `
+        -Deadline ([DateTime]::UtcNow.AddSeconds($TimeoutSeconds))
 
     $shelfStyle = "0x$('{0:X8}' -f $shelf.ExStyle)"
     Write-Host "Verified shelf HWND: $($shelf.Width)x$($shelf.Height), style $shelfStyle."
     Write-Host "Verified $($edges.Count) topmost, no-activate edge HWND(s) for $monitorCount monitor(s)."
     Write-Host "Verified forwarded hide/show preserves the shelf's native topmost styles."
     Write-Host "Verified the shortcut's WM_HOTKEY hides and shows the shelf."
+    Test-WebPPreview $process.Id $shownShelf.Handle ([IO.Path]::GetFileName($sampleFile))
 
     # One Yeet per session: stop this one before starting the drag-summon instance.
     Stop-Process -Id $process.Id -Force

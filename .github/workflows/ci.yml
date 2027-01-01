@@ -130,6 +130,7 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-webp-pixbuf-loader
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-rust
       - name: Test library
@@ -138,6 +139,9 @@ jobs:
       - name: Build
         shell: msys2 {0}
         run: cargo build --release --locked
+      - name: Test the Windows application, drag and drop, and file tracking
+        shell: msys2 {0}
+        run: cargo test --release --bin yeet --locked
       # The release workflow publishes these two, and both are only ever
       # compiled on Windows there. Building them here means a break shows up on
       # a pull request instead of halfway through a tagged release.
@@ -150,7 +154,7 @@ jobs:
       - name: Assemble portable bundle
         shell: msys2 {0}
         run: bash scripts/bundle-windows.sh
-      - name: Portable bundle runtime and topmost verification
+      - name: Check the portable runtime, topmost windows and WebP preview
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value

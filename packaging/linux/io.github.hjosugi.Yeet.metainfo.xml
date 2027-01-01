@@ -32,6 +32,12 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.12" date="2027-01-01">
+      <description>
+        <p>On Windows, select a WebP file on the shelf and press Space to
+        preview it. The portable ZIP and installer include the image loader.</p>
+      </description>
+    </release>
     <release version="0.7.11" date="2027-01-01">
       <description>
         <p>Drag text and links back into Firefox on GNOME, including when the

@@ -2,7 +2,7 @@
 
 rustPlatform.buildRustPackage rec {
   pname = "yeet";
-  version = "0.7.11";
+  version = "0.7.12";
   src = lib.cleanSource ../..;
   cargoLock.lockFile = ../../Cargo.lock;
 

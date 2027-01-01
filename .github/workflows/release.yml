@@ -73,6 +73,7 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-webp-pixbuf-loader
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-rust
             zip
@@ -117,7 +118,7 @@ jobs:
           finally {
             Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
           }
-      - name: Verify portable runtime and topmost windows
+      - name: Check the portable runtime, topmost windows and WebP preview
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
