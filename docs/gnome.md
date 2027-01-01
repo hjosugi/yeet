@@ -154,11 +154,11 @@ the updated extension and with it disabled. Restart Yeet after switching.
     last setting at double text size and read the error without scrolling.
 13. At the end of a long list, select a passage and a link together.
     Press Tab, Shift+Tab, then Ctrl+C. Paste into a text field and check
-    for both the passage and the original URL. Copy again and leave the
-    pointer on the last pin for five seconds. Click twice without moving.
+    for both the passage and the original URL. Place the pointer on the
+    last pin and copy again. Click twice without moving. Repeat after
+    waiting five seconds for the confirmation at the top to disappear.
     Only that pin should change and it should end up as it started.
-    Move away from the shelf to dismiss the message. Repeat with text
-    and a local file selected at double text size.
+    Repeat with text and a local file selected at double text size.
 
 ## Global shortcut
 

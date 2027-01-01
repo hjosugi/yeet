@@ -208,7 +208,13 @@ fn image_neighbours(items: &[ShelfItem], id: Uuid) -> (Option<usize>, Option<usi
     )
 }
 
-pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page: gtk::Widget) {
+pub(super) fn present(
+    window: &gtk::Window,
+    ui: &Rc<Ui>,
+    opened: ShelfItem,
+    page: gtk::Widget,
+    truncated: bool,
+) {
     // A revision number at the end of a long title matters at large
     // text sizes. Keep the system title intact for the window switcher.
     #[cfg(target_os = "linux")]
@@ -255,6 +261,16 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
     let footer = preview.footer(window);
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
     layout.append(&preview.content);
+    if truncated {
+        // Keep this outside the text buffer. Select All must copy only
+        // the displayed excerpt, with no explanation appended.
+        let more = gtk::Label::new(Some(tr("preview_read_more")));
+        more.set_wrap(true);
+        more.set_justify(gtk::Justification::Center);
+        more.set_margin_start(8);
+        more.set_margin_end(8);
+        layout.append(&more);
+    }
     layout.append(&footer);
     if let Some(view) = page
         .downcast_ref::<gtk::ScrolledWindow>()
@@ -262,8 +278,12 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
         .and_downcast::<gtk::TextView>()
     {
         let weak = Rc::downgrade(&preview);
-        view.buffer().connect_has_selection_notify(move |_| {
-            if let Some(preview) = weak.upgrade() {
+        // A selection can change without toggling has-selection. Never
+        // leave "Selection copied" underneath an uncopied extension.
+        view.buffer().connect_mark_set(move |buffer, _, mark| {
+            if (mark == &buffer.get_insert() || mark == &buffer.selection_bound())
+                && let Some(preview) = weak.upgrade()
+            {
                 preview.show_hint();
             }
         });

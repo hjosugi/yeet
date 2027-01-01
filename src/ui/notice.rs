@@ -1,4 +1,5 @@
-//! Short-lived messages share the footer with the temporary-shelf reminder.
+//! Copy feedback reuses the header. Longer notices share the footer
+//! with the temporary-shelf reminder.
 
 use super::Ui;
 use gtk::prelude::*;
@@ -8,9 +9,13 @@ use yeet::i18n::tr;
 
 pub(super) struct TimedNotice {
     timer: Option<glib::SourceId>,
-    before: i32,
-    minimum_before_edit: i32,
-    copy_result: bool,
+    location: Location,
+}
+
+#[derive(Clone, Copy)]
+enum Location {
+    Header,
+    Footer { previous_height: i32 },
 }
 
 impl Ui {
@@ -28,32 +33,17 @@ impl Ui {
                 }
             }
         });
-    }
-
-    pub(super) fn before_row_edit(&self) {
-        // A row edit doesn't change a successful copy. Let the user click
-        // Pin or Remove twice, but clear a failed edit on a successful retry.
-        let keep = self.shelf_motion.contains_pointer()
-            && self
-                .timed_notice
-                .borrow()
-                .as_ref()
-                .is_some_and(|n| n.copy_result);
-        if !keep {
-            self.reset_notice();
-            return;
-        }
-        // A shorter heading or count after an edit can lower the minimum.
-        let minimum = self.minimum_shelf_height();
-        if let Some(n) = self.timed_notice.borrow_mut().as_mut() {
-            n.minimum_before_edit = n.minimum_before_edit.max(minimum);
-        }
-    }
-
-    fn minimum_shelf_height(&self) -> i32 {
-        self.shelf
-            .measure(gtk::Orientation::Vertical, self.shelf.default_width())
-            .0
+        // Show what a drag here would send as soon as the user aims at it.
+        let motion = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |_, _, _| {
+            if let Some(ui) = weak.upgrade()
+                && ui.copy_result.is_visible()
+            {
+                ui.reset_notice();
+            }
+        });
+        self.drag_all.add_controller(motion);
     }
 
     pub(super) fn reset_notice(&self) {
@@ -62,12 +52,22 @@ impl Ui {
             if let Some(timer) = n.timer {
                 timer.remove();
             }
-            // GTK keeps the minimum height forced by a wrapped message.
-            // Give it back unless the user independently enlarged the shelf.
-            let height = self.shelf.default_height();
-            if height > n.before && height <= self.minimum_shelf_height().max(n.minimum_before_edit)
-            {
-                self.shelf.set_default_height(n.before);
+            match n.location {
+                Location::Header => {
+                    self.copy_result.set_visible(false);
+                    self.drag_all.set_opacity(1.0);
+                }
+                Location::Footer { previous_height } => {
+                    // Return the space required by a wrapped message unless
+                    // the user independently enlarged the shelf.
+                    let height = self.shelf.default_height();
+                    let (minimum, ..) = self
+                        .shelf
+                        .measure(gtk::Orientation::Vertical, self.shelf.default_width());
+                    if height > previous_height && height <= minimum {
+                        self.shelf.set_default_height(previous_height);
+                    }
+                }
             }
         }
         let temporary = self.model.borrow().is_temporary();
@@ -78,21 +78,28 @@ impl Ui {
     }
 
     pub(super) fn show_notice(self: &Rc<Self>, message: &str) {
-        self.start_notice(message, false);
-    }
-
-    pub(super) fn show_copy_result(self: &Rc<Self>, message: &str) {
-        self.start_notice(message, true);
-    }
-
-    fn start_notice(self: &Rc<Self>, message: &str, copy_result: bool) {
         if !self.shelf_shown.get() {
             return;
         }
         self.reset_notice();
-        let before = self.shelf.default_height();
+        let previous_height = self.shelf.default_height();
         self.notice.set_text(message);
         self.notice.set_visible(true);
+        self.schedule_expiry(Location::Footer { previous_height });
+    }
+
+    pub(super) fn show_copy_result(self: &Rc<Self>, message: &str) {
+        if !self.shelf_shown.get() {
+            return;
+        }
+        self.reset_notice();
+        self.copy_result.set_text(message);
+        self.drag_all.set_opacity(0.0);
+        self.copy_result.set_visible(true);
+        self.schedule_expiry(Location::Header);
+    }
+
+    fn schedule_expiry(self: &Rc<Self>, location: Location) {
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(Duration::from_secs(4), move || {
             if let Some(ui) = weak.upgrade() {
@@ -101,16 +108,14 @@ impl Ui {
                 }
                 // Recentering a shorter shelf or revealing more of a list
                 // scrolled to the end can put another row under the pointer.
-                if !ui.shelf_motion.contains_pointer() {
+                if matches!(location, Location::Header) || !ui.shelf_motion.contains_pointer() {
                     ui.reset_notice();
                 }
             }
         });
         self.timed_notice.replace(Some(TimedNotice {
             timer: Some(timer),
-            before,
-            minimum_before_edit: 0,
-            copy_result,
+            location,
         }));
     }
 }

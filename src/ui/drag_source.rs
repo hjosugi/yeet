@@ -386,6 +386,38 @@ pub(super) fn offers_text(item: &ShelfItem) -> bool {
     item.shortcut_uri().is_some() || snippet_mime_type(item) == Some("text/plain")
 }
 
+pub(super) struct TextCopy {
+    pub(super) action: &'static str,
+    result: &'static str,
+}
+
+// Use the same description before and after copying. A picture with
+// attribution is still a picture, even when its source is also selected.
+pub(super) fn text_copy<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Option<TextCopy> {
+    let mut text = false;
+    let mut links = 0;
+    for item in items {
+        if item.shortcut_uri().is_some() {
+            links += 1;
+        } else if offers_text(item) {
+            text = true;
+        } else {
+            return None;
+        }
+    }
+    let (action, result) = match (text, links) {
+        (false, 0) => return None,
+        (false, 1) => ("copy_link", "link_copied"),
+        (false, _) => ("copy_links", "links_copied"),
+        (true, 0) => ("copy_text", "text_copied"),
+        (true, _) => ("copy_text_links", "text_links_copied"),
+    };
+    Some(TextCopy {
+        action: tr(action),
+        result: tr(result),
+    })
+}
+
 fn mixed_files(items: &[&ShelfItem]) -> bool {
     items.iter().any(|item| offers_text(item)) && items.iter().any(|item| !offers_text(item))
 }
@@ -497,7 +529,7 @@ pub(super) fn copy_items(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> Op
         return None;
     }
     Some(if mixed_files(items) {
-        tr("mixed_files")
+        tr("copied_as_files")
     } else if let [item] = items {
         if item.managed {
             tr("file_copied")
@@ -533,11 +565,7 @@ fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> Option<&'s
     {
         clipboard.set_text(text);
         return Some(
-            if matches!(items, [item] if item.shortcut_uri().is_some()) {
-                tr("link_copied")
-            } else {
-                tr("text_copied")
-            },
+            text_copy(items.iter().copied()).map_or_else(|| tr("text_copied"), |c| c.result),
         );
     }
     if payload.mime_type.starts_with("image/")
@@ -656,6 +684,39 @@ mod tests {
 
         assert_eq!(payload.mime_type, "text/plain");
         assert_eq!(payload.bytes, b"hello from Yeet");
+    }
+
+    #[test]
+    fn copy_labels_describe_the_payload_even_with_an_image_from_the_same_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shelf = yeet::model::ShelfModel::empty(dir.path().join("shelf.json"));
+        let address = "https://example.org/programme?day=sat&lang=ja";
+        shelf
+            .add_png(b"picture", (1, 1), Some(address.into()), true)
+            .unwrap();
+        shelf.add_remote_uri("https://example.org/").unwrap();
+        shelf
+            .add_browser_link(address, Some("Workshop programme"), true)
+            .unwrap();
+        shelf.add_text("Registration opens at 2 pm.").unwrap();
+        let items = shelf.items();
+        for (selection, action, result) in [
+            (&items[..1], "copy_text", "text_copied"),
+            (&items[1..2], "copy_link", "link_copied"),
+            (&items[1..3], "copy_links", "links_copied"),
+            (&items[..2], "copy_text_links", "text_links_copied"),
+            (&items[..3], "copy_text_links", "text_links_copied"),
+        ] {
+            let labels = text_copy(selection.iter()).unwrap();
+            assert_eq!((labels.action, labels.result), (tr(action), tr(result)));
+        }
+        assert!(text_copy(items.iter()).is_none());
+        assert!(text_copy(items[..0].iter()).is_none());
+        let payload = selection_payload(&[&items[0], &items[1]]).unwrap().unwrap();
+        assert_eq!(
+            payload.bytes,
+            format!("Registration opens at 2 pm.\n{address}").as_bytes()
+        );
     }
 
     #[test]

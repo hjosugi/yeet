@@ -15,7 +15,7 @@ pub(super) fn page(
     window: &gtk::Window,
     item: &ShelfItem,
     title: &str,
-) -> io::Result<Option<gtk::ScrolledWindow>> {
+) -> io::Result<Option<(gtk::ScrolledWindow, bool)>> {
     let (text, truncated) = match &item.source_uri {
         Some(uri) => (uri.clone(), false),
         None => read_preview(&item.path, TEXT_LIMIT)?,
@@ -24,7 +24,9 @@ pub(super) fn page(
         return Ok(None);
     }
     // The truncation notice must never become part of the clipboard text.
-    if item.managed {
+    if let Some(name) = item.link_title() {
+        window.set_title(Some(name));
+    } else if item.managed {
         let key = if truncated {
             "preview_truncated"
         } else if item.source_uri.is_some() {
@@ -51,7 +53,11 @@ pub(super) fn page(
     #[cfg(target_os = "linux")]
     drag::attach(window, &view);
     view.update_property(&[
-        gtk::accessible::Property::Label(tr("text_preview")),
+        gtk::accessible::Property::Label(tr(if item.shortcut_uri().is_some() {
+            "link_preview"
+        } else {
+            "text_preview"
+        })),
         gtk::accessible::Property::ReadOnly(true),
         gtk::accessible::Property::MultiLine(true),
     ]);
@@ -71,7 +77,7 @@ pub(super) fn page(
             }
         });
     }
-    Ok(Some(scroll))
+    Ok(Some((scroll, truncated)))
 }
 
 const TEXT_LIMIT: usize = 256 * 1024;

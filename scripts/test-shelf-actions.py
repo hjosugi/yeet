@@ -42,7 +42,10 @@ def clipboard(target="UTF8_STRING"):
 
 def expect_clipboard(data):
     # A key event can arrive before GTK has supplied the new clipboard offer.
-    wait_for(f"clipboard did not contain {data!r}", lambda: clipboard() == data)
+    wait_for(
+        f"expected {len(data)} bytes on the clipboard beginning with {data[:80]!r}",
+        lambda: clipboard() == data,
+    )
 
 
 def expect_file_clipboard(path):
@@ -329,8 +332,8 @@ def check_repeat_remove(home):
 
 
 def check_notice_target(home, large=True):
-    # A mixed copy at large text sizes needs two lines. After the timeout,
-    # recentering the shorter shelf can put another row under the pointer.
+    # A tall copy message can recenter the whole shelf. Even at normal size
+    # the last rows can move when the list is scrolled to the end.
     config = home / "config/yeet/settings.json"
     config.parent.mkdir(parents=True)
     language = "english" if large else "japanese"
@@ -343,41 +346,57 @@ def check_notice_target(home, large=True):
     for file in files:
         file.write_text(file.name)
     entries = [{"path": str(file), "pinned": False} for file in files]
-    for i in range(2):
-        note = state.parent / f"snippets/quote-{i}/note.txt"
-        note.parent.mkdir(parents=True)
-        note.write_text(f"Excerpt {i}")
-        entries.append({"path": str(note), "managed": True, "mime_type": "text/plain"})
-    target = 1 if large else -1
+    folder = state.parent / "snippets"
+    folder.mkdir(parents=True)
+    url = "https://example.org/programme?day=sat&lang=ja"
+    link = folder / "programme.url"
+    link.write_text(f"[InternetShortcut]\nURL={url}\n")
+    note = folder / "note.txt"
+    note.write_text("Registration opens at 2 pm.")
+    entries += [
+        dict(path=str(link), pinned=False, managed=True, name="Workshop programme", source_uri=url),
+        dict(path=str(note), pinned=False, managed=True, mime_type="text/plain"),
+    ]
+    target = 1 if large else -2
     entries[target]["pinned"] = True
     state.write_text(json.dumps(entries))
     app = subprocess.Popen([sys.argv[1]], env=app_environment(home))
     try:
         window = opened_window("^Yeet$")
-        # Even at normal size, the last row shifts when the list gains
-        # space below it and GTK adjusts the scroll position.
         keys = ("Home", "ctrl+a") if large else ("End", "shift+Up")
         xdo("sleep", "0.6", "key", *keys, "sleep", "0.3")
-        small = geometry(window)
-        xdo("key", "ctrl+c", "sleep", "0.6")
         rect = geometry(window)
-        if large:
-            assert rect["HEIGHT"] > small["HEIGHT"], "notice did not grow the shelf"
-        else:
-            assert rect == small
         x = rect["X"] + rect["WIDTH"] - 75
-        y = rect["Y"] + (133 if large else 225)
-        xdo("mousemove", str(x), str(y), "sleep", "4.2")
-        assert geometry(window) == rect, "notice moved another row under the pointer"
-        xdo("click", "1", "sleep", "0.4")
-        rows = json.loads(state.read_bytes())
-        assert len(rows) == len(entries) and not any(row["pinned"] for row in rows)
-        xdo("click", "1", "sleep", "0.4")
-        rows = json.loads(state.read_bytes())
-        pinned = [row["path"] for row in rows if row["pinned"]]
-        assert pinned == [entries[target]["path"]], "second click pinned another row"
+        y = rect["Y"] + (133 if large else 220)
+        xdo("mousemove", str(x), str(y))
+
+        def check_pins(expected):
+            rows = json.loads(state.read_bytes())
+            assert [row["path"] for row in rows] == [entry["path"] for entry in entries]
+            pins = [row["path"] for row in rows if row["pinned"]]
+            assert pins == expected, (pins, expected, rect, x, y)
+
+        for delay in ("0.4", "4.3"):
+            xdo("key", "ctrl+c", "sleep", delay)
+            assert geometry(window) == rect, "copy resized the shelf"
+            if not large:
+                expect_clipboard(f"{url}\n{note.read_text()}".encode())
+            xdo("click", "1", "sleep", "0.4")
+            check_pins([])
+            xdo("click", "1", "sleep", "0.4")
+            check_pins([entries[target]["path"]])
+            assert geometry(window) == rect, "click shifted the pin"
         xdo("mousemove", "0", "0")
-        wait_for("notice did not release its space", lambda: geometry(window) == small)
+        if not large:
+            xdo("key", "End", "Up", "space")
+            opened_window("^Workshop programme$")
+            xdo("sleep", "0.3", "key", "ctrl+c")
+            expect_clipboard(url.encode())
+            close_preview(window)
+            xdo("key", "shift+Down", "shift+F10", "sleep", "0.3", "key", "Return")
+            expect_clipboard(f"{url}\n{note.read_text()}".encode())
+        assert note.read_text() == "Registration opens at 2 pm."
+        assert link.read_text() == f"[InternetShortcut]\nURL={url}\n"
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -569,6 +588,36 @@ def check_temporary_undo(home):
         xdo("sleep", "0.4", "key", "Home", "ctrl+c")
         expect_clipboard(bytes(files[-1]))
         assert not (home / "data/yeet/shelf.json").exists()
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
+def check_partial_preview(home):
+    original = home / "Minutes" / "long.txt"
+    original.parent.mkdir()
+    prefix = ("記事\n" + "Registration opens at 2 pm.\n" * 9400).encode()
+    visible = prefix[: 256 * 1024 - 1]
+    contents = visible + "続き".encode()
+    original.write_bytes(contents)
+    app = subprocess.Popen([sys.argv[1], original], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        xdo("sleep", "0.4", "key", "Home", "space")
+        opened_window(r"^Partial preview .*Minutes .*long\.txt$")
+        xdo("sleep", "0.3", "key", "shift+Right", "ctrl+c")
+        expect_clipboard("記".encode())
+        xdo("key", "shift+Right")
+        expect_clipboard("記".encode())
+        xdo("key", "ctrl+c")
+        expect_clipboard("記事".encode())
+        # Neither a split UTF-8 character nor the continuation hint is text.
+        xdo("key", "ctrl+End", "ctrl+a", "ctrl+c")
+        expect_clipboard(visible)
+        xdo("key", "ctrl+Home", "ctrl+c")
+        expect_file_clipboard(original)
+        close_preview(window)
+        assert original.read_bytes() == contents
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -799,6 +848,8 @@ if __name__ == "__main__":
         check_image_with_source(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_paste(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_partial_preview(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_temporary_undo(Path(directory))
     with TemporaryDirectory() as directory, file_manager():

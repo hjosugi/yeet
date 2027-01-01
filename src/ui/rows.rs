@@ -1,7 +1,7 @@
 //! Shelf rows and their per-item actions. Callbacks use the stable item
 //! identity even if a later drop inserts a new row before this one.
 
-use super::drag_source::{drag_hint, offers_text};
+use super::drag_source::{drag_hint, offers_text, text_copy};
 use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
@@ -77,12 +77,10 @@ fn same_names_use_just_enough_of_the_parent_path() {
     );
 }
 
-// A pin should still identify the chosen revision after the other copy
-// leaves the shelf. Derive the folder from today's path, never from an
-// old saved title or the private directory holding a snippet.
+// Derive the folder from today's path, never from an old saved title
+// or the private directory holding a snippet.
 fn qualified_title(item: &ShelfItem, title: &str) -> String {
-    if item.pinned
-        && !item.managed
+    if !item.managed
         && let Some(folder) = item.path.parent().and_then(Path::file_name)
         && title == item.display_name()
     {
@@ -92,11 +90,13 @@ fn qualified_title(item: &ShelfItem, title: &str) -> String {
 }
 
 pub(super) fn preview_title(items: &[ShelfItem], index: usize) -> String {
+    // Keep the source in the preview and drag caption, even after the
+    // user hands off the other file with the same name.
     qualified_title(&items[index], &display_titles(items)[index])
 }
 
 #[test]
-fn the_pinned_copy_keeps_its_folder_after_cleanup_and_restart() {
+fn the_preview_keeps_its_folder_after_cleanup_restart_and_unpin() {
     let mut items: Vec<ShelfItem> = serde_json::from_value(serde_json::json!([
         {"path": "Work/Draft/report.txt"},
         {"path": "Work/Final/report.txt", "pinned": true},
@@ -112,7 +112,7 @@ fn the_pinned_copy_keeps_its_folder_after_cleanup_and_restart() {
     restored[0].path = "Work/Released/report.txt".into();
     assert_eq!(preview_title(&restored, 0), "Released · report.txt");
     restored[0].pinned = false;
-    assert_eq!(preview_title(&restored, 0), "report.txt");
+    assert_eq!(preview_title(&restored, 0), "Released · report.txt");
 }
 
 // Wrapping hints belong only to the visible label, never a path, the
@@ -243,7 +243,11 @@ struct RowCaption {
 
 impl RowCaption {
     fn update(&self, item: &ShelfItem) -> String {
-        let title = qualified_title(item, &self.title);
+        let title = if item.pinned {
+            qualified_title(item, &self.title)
+        } else {
+            self.title.clone()
+        };
         for button in [&self.preview, &self.remove] {
             button.update_property(&[gtk::accessible::Property::Description(&title)]);
         }
@@ -518,7 +522,7 @@ impl Ui {
                 eprintln!("yeet: {error:#}");
                 return;
             }
-            ui.before_row_edit();
+            ui.reset_notice();
             // Updating in place preserves the keyboard button and the
             // scroll position, even when hundreds of rows are selected.
             let model = ui.model.borrow();
@@ -700,15 +704,15 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
         if count > 1 {
             let owner = ui.clone();
             let selected = ui.selected.borrow();
-            let text = ui
-                .model
-                .borrow()
-                .items()
-                .iter()
-                .filter(|item| selected.contains(&item.id))
-                .all(offers_text);
+            let copy = text_copy(
+                ui.model
+                    .borrow()
+                    .items()
+                    .iter()
+                    .filter(|item| selected.contains(&item.id)),
+            )
+            .map_or_else(|| tr("copy_files"), |c| c.action);
             drop(selected);
-            let copy = tr(if text { "copy_text" } else { "copy_files" });
             action(&format!("{copy} ({count})")).connect_clicked(move |_| owner.copy_selected());
             action(&format!("{} ({count})", tr("remove_item")))
                 .connect_clicked(move |_| ui.remove_selected());
@@ -734,17 +738,15 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                 "reveal"
             });
             action(reveal).connect_clicked(move |_| owner.reveal_path(&item));
-            let copy = action(tr(if !row.managed {
-                "copy_path"
-            } else if row.shortcut_uri().is_some() {
-                "copy_link"
-            } else if offers_text(&row) {
-                "copy_text"
+            let copy = action(if !row.managed {
+                tr("copy_path")
+            } else if let Some(text) = text_copy(std::iter::once(&row)) {
+                text.action
             } else if row.mime_type.as_deref() == Some("image/png") {
-                "copy_image"
+                tr("copy_image")
             } else {
-                "copy_content"
-            }));
+                tr("copy_content")
+            });
             copy.set_sensitive(exists);
             if row.shortcut_uri().is_none()
                 && let Some(source) = row.source_uri.clone()
@@ -755,7 +757,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                 source_button.connect_clicked(move |_| {
                     if let Some(display) = gdk::Display::default() {
                         display.clipboard().set_text(&source);
-                        owner.show_notice(tr("source_copied"));
+                        owner.show_copy_result(tr("source_copied"));
                     }
                 });
             }
@@ -767,7 +769,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                     owner.report_missing(&row.path);
                 } else if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&row.path.to_string_lossy());
-                    owner.show_notice(tr("path_copied"));
+                    owner.show_copy_result(tr("path_copied"));
                 }
             });
             action(tr("remove_item")).connect_clicked(move |_| ui.remove_item(id));

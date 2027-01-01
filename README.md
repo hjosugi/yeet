@@ -64,8 +64,10 @@ If another app still has focus after a drop, click a row before pressing
 
 Turning off **Restore shelf at launch** starts a temporary shelf next time.
 Yeet keeps your saved shelf intact. Turn the setting back on before
-quitting to combine the two shelves. Otherwise, temporary items expire
-on quit, including pins.
+quitting to combine the two shelves. With **Ignore duplicate items** on,
+identical notes and matching pictures from the same source keep the saved
+row and any pin from either shelf. If you leave restore off, temporary
+items expire on quit, including pins.
 
 On GNOME, [update the optional Shell extension](docs/gnome.md#the-gnome-shell-extension)
 as well as the app to keep the shelf above other windows at the screen edge.

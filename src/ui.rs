@@ -71,6 +71,7 @@ pub struct Ui {
     footer: gtk::Box,
     move_handle: gtk::WindowHandle,
     drag_all: gtk::Label,
+    copy_result: gtk::Label,
     next_pin: gtk::Button,
     next_pin_slot: gtk::Stack,
     refreshing: Cell<bool>,
@@ -174,14 +175,16 @@ impl Ui {
         outer.set_margin_start(8);
         outer.set_margin_end(8);
 
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        const GRIP_SIZE: i32 = 32;
+        const GAP: i32 = 8;
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
         header.add_css_class("shelf-header");
         // Keep the move grip separate from the stack drag target.
         let grip = gtk::Image::from_icon_name("list-drag-handle-symbolic");
         grip.set_accessible_role(gtk::AccessibleRole::Presentation);
         grip.set_pixel_size(16);
-        grip.set_width_request(32);
-        grip.set_height_request(32);
+        grip.set_width_request(GRIP_SIZE);
+        grip.set_height_request(GRIP_SIZE);
         grip.set_halign(gtk::Align::Start);
         let move_handle = gtk::WindowHandle::builder()
             .child(&grip)
@@ -202,14 +205,31 @@ impl Ui {
         count.set_accessible_role(gtk::AccessibleRole::Status);
         let hide = gtk::Button::new();
         hide.add_css_class("flat");
-        header.append(&move_handle);
+        let handles = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+        handles.append(&move_handle);
         let drag_all = gtk::Label::new(None);
         drag_all.set_wrap(true);
         drag_all.set_hexpand(true);
         drag_all.add_css_class("stack-handle");
         drag_all.set_halign(gtk::Align::Fill);
         drag_all.set_cursor_from_name(Some("grab"));
-        header.append(&drag_all);
+        handles.append(&drag_all);
+        // A second footer row would scroll the last item away from a
+        // stationary pointer. Reuse the strip above the list, keeping both
+        // the grip and Next pin visible. Only the handles set its size.
+        let strip = gtk::Overlay::new();
+        strip.set_hexpand(true);
+        strip.set_child(Some(&handles));
+        let copy_result = gtk::Label::new(None);
+        copy_result.set_accessible_role(gtk::AccessibleRole::Status);
+        copy_result.set_can_target(false);
+        copy_result.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        copy_result.set_visible(false);
+        if platform::supports_manual_placement() {
+            copy_result.set_margin_start(GRIP_SIZE + GAP);
+        }
+        strip.add_overlay(&copy_result);
+        header.append(&strip);
         let next_pin = gtk::Button::new();
         next_pin.add_css_class("flat");
         // At large text sizes Next pin can be taller than the drag label.
@@ -378,6 +398,7 @@ impl Ui {
             footer,
             move_handle,
             drag_all,
+            copy_result,
             next_pin,
             next_pin_slot,
             refreshing: Cell::new(false),
@@ -901,7 +922,7 @@ impl Ui {
     }
 
     fn refresh_at(self: &Rc<Self>, position: Option<scroll::Position>) {
-        self.rebuild_rows(position.is_some());
+        self.rebuild_rows();
         if self.shelf_shown.get() && !position.is_some_and(|pos| pos.restore(&self.list)) {
             self.focus_selection();
         }
@@ -945,12 +966,8 @@ impl Ui {
         }
     }
 
-    fn rebuild_rows(self: &Rc<Self>, editing_row: bool) {
-        if editing_row && !self.model.borrow().is_empty() {
-            self.before_row_edit();
-        } else {
-            self.reset_notice();
-        }
+    fn rebuild_rows(self: &Rc<Self>) {
+        self.reset_notice();
         self.update_recovery();
         // Ignore partial selections while replacing the list. Row indices
         // refer to the old model until the rebuild is complete.

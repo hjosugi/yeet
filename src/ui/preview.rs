@@ -41,6 +41,7 @@ impl Ui {
             .transient_for(&self.shelf)
             .destroy_with_parent(true)
             .build();
+        let mut truncated = false;
         let page = if is_image(path) {
             image_page(&item, &title)
         } else if is_pdf(path) {
@@ -62,7 +63,10 @@ impl Ui {
             }
         } else if is_text(path) {
             match text::page(&window, &item, &title) {
-                Ok(Some(page)) => page.upcast(),
+                Ok(Some((page, partial))) => {
+                    truncated = partial;
+                    page.upcast()
+                }
                 Ok(None) => {
                     show_message(&self.shelf, tr("empty_file"), &title);
                     return;
@@ -85,7 +89,7 @@ impl Ui {
             open_path(path);
             return;
         };
-        window::present(&window, self, item, page);
+        window::present(&window, self, item, page, truncated);
     }
 }
 
