@@ -15,7 +15,7 @@ use yeet::model::ShelfModel;
 
 x11rb::atom_manager! {
     Atoms: Cookie {
-        XdndAware, XdndPosition, XdndStatus, XdndDrop, XdndFinished,
+        XdndAware, XdndPosition, XdndStatus, XdndDrop, XdndLeave, XdndFinished,
         XdndActionCopy, XdndSelection, UTF8_STRING,
     }
 }
@@ -137,6 +137,10 @@ impl Receiver {
     }
 
     fn drag_from(&self, window: Window, version: u32) -> Window {
+        self.drag_to_receiver(window, version, false).unwrap()
+    }
+
+    fn drag_to_receiver(&self, window: Window, version: u32, cancel: bool) -> Option<Window> {
         let (conn, atoms, target) = (&self.conn, &self.atoms, self.target);
         conn.change_property32(
             PropMode::REPLACE,
@@ -160,7 +164,7 @@ impl Receiver {
         xdo("mousemove 180 150 sleep 0.2 mousemove 150 150");
         let mut released = false;
         let mut source = None;
-        wait_for("an accepted drop", || {
+        wait_for("drop or cancellation at the receiver", || {
             while let Some(event) = conn.poll_for_event().unwrap() {
                 let Event::ClientMessage(event) = event else {
                     continue;
@@ -173,9 +177,15 @@ impl Receiver {
                         [target, 1, 0, 0, atoms.XdndActionCopy],
                     );
                     if !released {
-                        xdo("sleep 0.1 mouseup 1");
+                        if cancel {
+                            xdo("sleep 0.1 key Escape sleep 0.2 mouseup 1");
+                        } else {
+                            xdo("sleep 0.1 mouseup 1");
+                        }
                         released = true;
                     }
+                } else if cancel && released && event.type_ == atoms.XdndLeave {
+                    return true;
                 } else if event.type_ == atoms.XdndDrop {
                     source = Some(sender);
                     return true;
@@ -184,7 +194,7 @@ impl Receiver {
             false
         });
 
-        source.unwrap()
+        source
     }
 
     fn expect_selection(&self) {
@@ -268,6 +278,12 @@ fn retry_an_unacknowledged_drop() {
     let _app = Running(app(home).spawn().unwrap());
     let id = xdo("search --onlyvisible --sync --name ^Yeet$");
     let window: Window = id.trim().parse().unwrap();
+
+    // Cancel over a destination that has already offered to accept the
+    // text. Neither the handoff nor hiding the shelf should go through.
+    assert_eq!(receiver.drag_to_receiver(window, 5, true), None);
+    assert!(receiver.visible(window));
+    assert_eq!(fs::read(&state).unwrap(), original);
 
     // Allow a slow target to read even after hiding the shelf. It never
     // acknowledges the transfer, so a new drag must still be possible.

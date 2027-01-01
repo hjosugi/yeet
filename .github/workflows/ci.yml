@@ -47,6 +47,10 @@ jobs:
           done
       - name: Run default app
         run: nix run . -- --version
+      - name: Check JPEG and WebP previews in the Nix wrapper
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xdotool xclip python3-gi
+          xvfb-run -a /usr/bin/python3 scripts/test-shelf-actions.py ./result/bin/yeet
 
   linux:
     runs-on: ubuntu-latest
@@ -60,7 +64,7 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libgtk-4-dev libwayland-dev wayland-protocols
-          meson ninja-build sway xvfb weston xdotool xsel python3-gi
+          meson ninja-build sway xvfb weston xdotool xclip python3-gi
           patchelf desktop-file-utils librsvg2-dev libgdk-pixbuf-2.0-dev file
       - name: Build gtk4-layer-shell
         shell: bash
@@ -91,6 +95,10 @@ jobs:
         run: >-
           xvfb-run -a dbus-run-session -- env YEET_XVFB=1 GTK_A11Y=none GSK_RENDERER=cairo
           cargo test --locked --bin yeet ui::scroll:: -- --ignored
+      - name: Load thumbnails after a file changes or a decode fails
+        run: >-
+          xvfb-run -a dbus-run-session -- env YEET_XVFB=1 GTK_A11Y=none GSK_RENDERER=cairo
+          cargo test --locked --bin yeet ui::thumbnail:: -- --ignored
       - name: Retry unanswered and rejected GTK drops
         run: >-
           xvfb-run -a dbus-run-session -- env YEET_XVFB=1
@@ -121,6 +129,11 @@ jobs:
         run: |
           cargo xtask package appimage
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-layer-shell-smoke.sh ./dist/yeet-*-linux-x86_64.AppImage
+      - name: Check JPEG and WebP previews in the AppImage
+        run: |
+          images=("$PWD"/dist/yeet-*-linux-x86_64.AppImage)
+          (cd "$RUNNER_TEMP" && "${images[0]}" --appimage-extract >/dev/null)
+          xvfb-run -a /usr/bin/python3 scripts/test-shelf-actions.py "$RUNNER_TEMP/squashfs-root/AppRun"
       - uses: actions/upload-artifact@v4
         with:
           name: yeet-linux

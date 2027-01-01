@@ -426,9 +426,8 @@ $sampleFile = Join-Path $testRoot "runtime check.webp"
 $process = $null
 
 New-Item -ItemType Directory -Path $profileRoot -Force | Out-Null
-# A 3 by 2 pixel lossless WebP. libwebp alone cannot load it through GDK.
-[IO.File]::WriteAllBytes($sampleFile, [Convert]::FromBase64String(
-    "UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAAAdQs86Uuf+BiOh/AAA="))
+# Use the same lossless WebP as the Linux package checks.
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../tests/fixtures/browser-3x2.webp") -Destination $sampleFile
 
 # Keep the test deterministic and avoid touching the runner account's real
 # Yeet settings or persisted shelf.

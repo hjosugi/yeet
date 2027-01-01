@@ -26,15 +26,18 @@ def close_preview(window):
     xdo("key", "Escape", "sleep", "0.3", "windowfocus", "--sync", window)
 
 
-def expect_clipboard(data):
-    def matches():
-        return (
-            subprocess.check_output(["xsel", "--clipboard", "--output"], timeout=5)
-            == data
-        )
+def clipboard(target="UTF8_STRING"):
+    result = subprocess.run(
+        ["xclip", "-selection", "clipboard", "-out", "-target", target],
+        capture_output=True,
+        timeout=5,
+    )
+    return result.stdout if result.returncode == 0 else b""
 
+
+def expect_clipboard(data):
     # A key event can arrive before GTK has supplied the new clipboard offer.
-    wait_for(f"clipboard did not contain {data!r}", matches)
+    wait_for(f"clipboard did not contain {data!r}", lambda: clipboard() == data)
 
 
 def wait_for(description, ready):
@@ -134,12 +137,95 @@ def check_readded_pin(home, state, file):
     expect_clipboard(bytes(file))
 
 
+def check_scrolled_actions(home, state):
+    def rows():
+        return json.loads(state.read_bytes())
+
+    reports = [home / f"report-{i:03}.txt" for i in range(32)]
+    for report in reports:
+        report.touch()
+    subprocess.run(
+        [sys.argv[1], *reports], env=app_environment(home), check=True, timeout=20
+    )
+    window = opened_window("^Yeet$")
+    xdo("key", "End", "sleep", "0.4")
+    before = rows()
+    assert len(before) == len(reports) + 3
+
+    def click(x):
+        xdo("mousemove", "--window", window, x, "128", "click", "1", "sleep", "0.3")
+
+    # Pin a different revision above the selection, then use the very
+    # same pixel again. Scrolling the row to the bottom changes the target.
+    click("325")
+    pinned = rows()
+    changed = [b for a, b in zip(before, pinned) if a != b]
+    assert len(changed) == 1 and changed[0] != pinned[-1]
+    target = changed[0]["id"]
+    xdo("key", "ctrl+c")
+    expect_clipboard(os.fsencode(changed[0]["path"]))
+    click("325")
+    assert rows() == before, "pin moved out from under the pointer"
+
+    # The row button only removes that item, even with everything selected.
+    # Undo must restore both the selection and the position in the list.
+    xdo("key", "ctrl+a")
+    click("372")
+    assert rows() == [row for row in before if row["id"] != target]
+    xdo("key", "ctrl+z", "sleep", "0.3")
+    assert rows() == before
+    click("325")
+    assert rows() == pinned, "Undo jumped to the start of the selection"
+    xdo("key", "Delete")
+    wait_for("pin changed a multi-selection", lambda: not rows())
+    xdo("key", "ctrl+z")
+    wait_for("Undo lost the pinned selection", lambda: rows() == pinned)
+
+
+def check_image_with_source(home):
+    file = home / "picture.png"
+    icon = Path(__file__).resolve().parents[1] / "assets/icons/yeet-16.png"
+    file.write_bytes(icon.read_bytes())
+    source = "https://example.org/lectures/images?session=3&revision=4"
+    item = {
+        "path": str(file),
+        "managed": True,
+        "mime_type": "image/png",
+        "source_uri": source,
+    }
+    state = home / "data/yeet/shelf.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps([item]))
+    app = subprocess.Popen([sys.argv[1]], env=app_environment(home))
+    try:
+        opened_window("^Yeet$")
+        xdo("sleep", "0.4", "key", "Home", "space")
+        opened_window(r"picture\.png$")
+
+        def copied_image():
+            png = clipboard("image/png")
+            # PNG metadata can change when GTK encodes the clipboard image.
+            return (
+                png.startswith(b"\x89PNG\r\n\x1a\n")
+                and png[16:24] == file.read_bytes()[16:24]
+            )
+
+        xdo("key", "ctrl+c")
+        wait_for("Ctrl+C copied the attribution instead of the picture", copied_image)
+        xdo("key", "Tab", "Tab", "space")
+        expect_clipboard(source.encode())
+        xdo("key", "ctrl+c")
+        wait_for("could not copy the picture again", copied_image)
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
 def check(home, received):
-    image = (
-        Path(__file__).resolve().parents[1] / "tests/fixtures/browser-3x2.jpg"
-    ).read_bytes()
-    files = [home / f"講座 #1 v{version}.jpg" for version in [2, 3]]
-    for file in files:
+    fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures"
+    files = [home / "講座 #1 v2.jpg", home / "講座 #1 v3.webp"]
+    originals = [(fixtures / f"browser-3x2{file.suffix}").read_bytes() for file in files]
+    for file, image in zip(files, originals):
         file.write_bytes(image)
     note = home / "notes.txt"
     contents = "A short note\n講座のメモ".encode()
@@ -160,10 +246,35 @@ def check(home, received):
         # preview must copy just the open file, even with all rows selected.
         xdo("key", "Home", "Down", "ctrl+c")
         expect_clipboard(bytes(files[0]))
+        xdo("key", "space")
+        opened_window(r"v2\.jpg$")
+        close_preview(window)
         xdo("key", "Home", "ctrl+a", "space")
-        opened_window(r"v3\.jpg$")
+        opened_window(r"v3\.webp$")
         xdo("key", "ctrl+c")
         expect_clipboard(bytes(files[1]))
+        # Compare adjacent revisions without closing the preview. Copies
+        # must follow the displayed file even with all rows selected.
+        xdo("key", "Right")
+        opened_window(r"v2\.jpg$")
+        xdo("key", "Right", "ctrl+c")
+        expect_clipboard(bytes(files[0]))
+        xdo("key", "Left")
+        opened_window(r"v3\.webp$")
+        xdo("key", "Left", "ctrl+c")
+        expect_clipboard(bytes(files[1]))
+        # The file manager can rename the open revision while the
+        # preview is on screen. Its path must follow the same shelf ID.
+        renamed = home / "配布用 v3.webp"
+        files[1].rename(renamed)
+        wait_for(
+            "shelf lost a renamed revision",
+            lambda: json.loads(state.read_bytes())[0]["path"] == str(renamed),
+        )
+        xdo("key", "ctrl+c")
+        expect_clipboard(bytes(renamed))
+        renamed.rename(files[1])
+        wait_for("shelf lost order or identity", lambda: state.read_bytes() == before)
         close_preview(window)
         xdo("key", "Home", "shift+F10", "sleep", "0.4", "key", "Down", "Return")
         wait_for("Reveal did not request ShowItems", lambda: received)
@@ -176,8 +287,9 @@ def check(home, received):
         wait_for("shelf still covers the file", hidden)
         assert app.poll() is None and state.read_bytes() == before
         check_readded_pin(home, state, files[1])
+        check_scrolled_actions(home, state)
         assert note.read_bytes() == contents
-        assert all(file.read_bytes() == image for file in files)
+        assert [file.read_bytes() for file in files] == originals
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -186,3 +298,5 @@ def check(home, received):
 if __name__ == "__main__":
     with TemporaryDirectory() as directory, file_manager() as requests:
         check(Path(directory), requests)
+    with TemporaryDirectory() as directory, file_manager():
+        check_image_with_source(Path(directory))
