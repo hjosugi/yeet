@@ -1,0 +1,349 @@
+//! Exercise a real GTK drag under Xvfb. A target can accept the pointer,
+//! read the selection and then disappear without sending XdndFinished.
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection;
+use x11rb::protocol::{Event, xproto::*};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+use yeet::model::ShelfModel;
+
+x11rb::atom_manager! {
+    Atoms: Cookie {
+        XdndAware, XdndPosition, XdndStatus, XdndDrop, XdndFinished,
+        XdndActionCopy, XdndSelection, UTF8_STRING,
+    }
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn xdo(command: &str) -> String {
+    let output = Command::new("timeout")
+        .args(["30s", "xdotool"])
+        .args(command.split_ascii_whitespace())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{command}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "waiting for {what}"
+        );
+        sleep(Duration::from_millis(40));
+    }
+}
+
+const NOTE: &str = "Selected text\n\n明日の打ち合わせ – café 🍵";
+
+fn app(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_yeet"));
+    command
+        .env_remove("WAYLAND_DISPLAY")
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_RUNTIME_DIR", home)
+        .env("XDG_CURRENT_DESKTOP", "X11")
+        .env("XDG_SESSION_TYPE", "x11")
+        .env("YEET_BACKEND", "x11")
+        .env("GSK_RENDERER", "cairo")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GTK_A11Y", "none")
+        .env("G_DEBUG", "fatal-criticals")
+        .env("LANG", "C.UTF-8");
+    command
+}
+
+struct Receiver {
+    conn: RustConnection,
+    atoms: Atoms,
+    target: Window,
+    edge: u16,
+}
+
+impl Receiver {
+    fn new() -> Self {
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let screen = &conn.setup().roots[screen];
+        let atoms = Atoms::new(&conn).unwrap().reply().unwrap();
+        let target = conn.generate_id().unwrap();
+        conn.create_window(
+            screen.root_depth,
+            target,
+            screen.root,
+            10,
+            10,
+            360,
+            360,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new(),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+
+        let edge = screen.width_in_pixels - 1;
+        conn.map_window(target).unwrap();
+        conn.flush().unwrap();
+        Self {
+            conn,
+            atoms,
+            target,
+            edge,
+        }
+    }
+
+    fn send(&self, source: Window, message: Atom, data: [u32; 5]) {
+        let event = ClientMessageEvent::new(32, source, message, data);
+        self.conn
+            .send_event(false, source, EventMask::NO_EVENT, event)
+            .unwrap();
+        self.conn.flush().unwrap();
+    }
+
+    fn visible(&self, window: Window) -> bool {
+        self.conn
+            .get_window_attributes(window)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .map_state
+            == MapState::VIEWABLE
+    }
+
+    fn drag_from(&self, window: Window, version: u32) -> Window {
+        let (conn, atoms, target) = (&self.conn, &self.atoms, self.target);
+        conn.change_property32(
+            PropMode::REPLACE,
+            target,
+            atoms.XdndAware,
+            AtomEnum::ATOM,
+            &[version],
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        wait_for("shelf to open", || self.visible(window));
+        xdo(&format!(
+            "windowfocus --sync {window} sleep 0.4 mousemove --window {window} 128 60"
+        ));
+        xdo("sleep 0.1 mousedown 1 sleep 0.15");
+        for x in [-30, -80, -50] {
+            xdo(&format!("mousemove_relative -- {x} 0"));
+            sleep(Duration::from_millis(90));
+        }
+        xdo("mousemove 180 150 sleep 0.2 mousemove 150 150");
+        let mut released = false;
+        let mut source = None;
+        wait_for("an accepted drop", || {
+            while let Some(event) = conn.poll_for_event().unwrap() {
+                let Event::ClientMessage(event) = event else {
+                    continue;
+                };
+                let sender = event.data.as_data32()[0];
+                if event.type_ == atoms.XdndPosition {
+                    self.send(
+                        sender,
+                        atoms.XdndStatus,
+                        [target, 1, 0, 0, atoms.XdndActionCopy],
+                    );
+                    if !released {
+                        xdo("sleep 0.1 mouseup 1");
+                        released = true;
+                    }
+                } else if event.type_ == atoms.XdndDrop {
+                    source = Some(sender);
+                    return true;
+                }
+            }
+            false
+        });
+
+        source.unwrap()
+    }
+
+    fn expect_selection(&self) {
+        let (conn, atoms, target) = (&self.conn, &self.atoms, self.target);
+        conn.convert_selection(
+            target,
+            atoms.XdndSelection,
+            atoms.UTF8_STRING,
+            atoms.XdndSelection,
+            x11rb::CURRENT_TIME,
+        )
+        .unwrap();
+        conn.flush().unwrap();
+        wait_for("text", || {
+            while let Some(event) = conn.poll_for_event().unwrap() {
+                if let Event::SelectionNotify(reply) = event {
+                    assert_ne!(reply.property, x11rb::NONE);
+                    let data = conn
+                        .get_property(true, target, reply.property, AtomEnum::ANY, 0, 1024)
+                        .unwrap()
+                        .reply()
+                        .unwrap();
+                    assert_eq!(String::from_utf8(data.value).unwrap(), NOTE);
+                    return true;
+                }
+            }
+            false
+        });
+    }
+
+    fn finish(&self, source: Window, accepted: bool) {
+        let action = if accepted {
+            self.atoms.XdndActionCopy
+        } else {
+            0
+        };
+        self.send(
+            source,
+            self.atoms.XdndFinished,
+            [self.target, accepted.into(), action, 0, 0],
+        );
+        wait_for("release of the drag selection", || {
+            self.conn
+                .get_selection_owner(self.atoms.XdndSelection)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .owner
+                == x11rb::NONE
+        });
+    }
+
+    fn reopen(&self, window: Window) {
+        xdo(&format!("windowfocus --sync {window} key Escape"));
+        wait_for("shelf to hide", || !self.visible(window));
+        xdo(&format!(
+            "sleep 0.3 mousemove {} 300 sleep 0.1 click 1",
+            self.edge
+        ));
+        wait_for("shelf to reopen at the edge", || self.visible(window));
+    }
+}
+
+#[test]
+#[ignore = "run by CI on a private Xvfb display with xdotool"]
+fn retry_an_unacknowledged_drop() {
+    assert_eq!(std::env::var("YEET_XVFB").as_deref(), Ok("1"));
+    let receiver = Receiver::new();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let state = home.join("data/yeet/shelf.json");
+    let mut shelf = ShelfModel::empty(state.clone());
+    let other = home.join("unrelated.txt");
+    fs::write(&other, "keep").unwrap();
+    shelf.add_paths([other]).unwrap();
+    shelf.toggle_pinned(0).unwrap();
+    let remaining = fs::read(&state).unwrap();
+    shelf.add_text(NOTE).unwrap();
+    let original = fs::read(&state).unwrap();
+
+    let _app = Running(app(home).spawn().unwrap());
+    let id = xdo("search --onlyvisible --sync --name ^Yeet$");
+    let window: Window = id.trim().parse().unwrap();
+
+    // Allow a slow target to read even after hiding the shelf. It never
+    // acknowledges the transfer, so a new drag must still be possible.
+    receiver.drag_from(window, 5);
+    receiver.reopen(window);
+    receiver.expect_selection();
+    assert_eq!(fs::read(&state).unwrap(), original);
+
+    let source = receiver.drag_from(window, 5);
+    receiver.expect_selection();
+    receiver.finish(source, false);
+    receiver.reopen(window);
+    assert_eq!(fs::read(&state).unwrap(), original, "rejected row was lost");
+
+    // Xdnd v4 sends a zero success bit even for a successful transfer.
+    for version in [5, 4] {
+        let source = receiver.drag_from(window, version);
+        receiver.expect_selection();
+        receiver.finish(source, version == 5);
+        wait_for("accepted row to leave the shelf", || {
+            fs::read(&state).unwrap() == remaining
+        });
+
+        // Mutter can leave focus on Yeet after dropping into an editor.
+        xdo("key BackSpace Delete sleep 0.25");
+        assert_eq!(fs::read(&state).unwrap(), remaining);
+        xdo("key ctrl+z");
+        wait_for("undo after drop", || fs::read(&state).unwrap() == original);
+    }
+
+    // A successful send must also disarm the item itself if it was pinned.
+    xdo(&format!("mousemove --window {window} 326 61 click 1"));
+    wait_for("pinning the text", || {
+        ShelfModel::load(state.clone()).unwrap().items()[0].pinned
+    });
+    let pinned = fs::read(&state).unwrap();
+    let note_id = ShelfModel::load(state.clone()).unwrap().items()[0].id;
+    let source = receiver.drag_from(window, 5);
+    receiver.expect_selection();
+    receiver.finish(source, true);
+    xdo("key BackSpace Delete sleep 0.25");
+    assert_eq!(fs::read(&state).unwrap(), pinned, "sent pin was lost");
+
+    // With no selection left after the send, remove the second row by
+    // its button. Undo must focus that row, even on a long shelf.
+    xdo(&format!("mousemove --window {window} 365 111 click 1"));
+    let only_note = || {
+        let shelf = ShelfModel::load(state.clone()).unwrap();
+        shelf.items().len() == 1 && shelf.items()[0].id == note_id
+    };
+    wait_for("removing the second pin", only_note);
+    xdo("key ctrl+z");
+    wait_for("restoring the second pin", || {
+        fs::read(&state).unwrap() == pinned
+    });
+    xdo("key Delete");
+    wait_for("Delete to remove the restored pin", only_note);
+
+    // Copying a file and text together shows a notice below the list.
+    // The bottom visible pin must still belong to the note, even before
+    // that notice disappears.
+    let files: Vec<_> = (0..12).map(|i| home.join(format!("report-{i}"))).collect();
+    for path in &files {
+        fs::write(path, "keep").unwrap();
+    }
+    assert!(app(home).args(&files).status().unwrap().success());
+    wait_for("the note to move to the bottom", || {
+        let shelf = ShelfModel::load(state.clone()).unwrap();
+        shelf.items().len() == 13 && shelf.items()[12].id == note_id
+    });
+    xdo(&format!(
+        "windowfocus --sync {window} sleep 0.5 key End sleep 0.4 key shift+Up ctrl+c sleep 0.6"
+    ));
+    xdo(&format!("mousemove --window {window} 326 220 click 1"));
+    wait_for("unpinning the last row during the notice", || {
+        let shelf = ShelfModel::load(state.clone()).unwrap();
+        !shelf.items().iter().any(|item| item.pinned)
+    });
+}

@@ -79,6 +79,15 @@ then repeat with two monitors whose scale factors differ.
 
 ⬜ untested ・ 🟨 partially verified ・ ✅ verified interactively
 
+For **v0.7.11**, a GNOME Shell 51.2 session on Fedora 45 without the
+extension reproduced a drop back into Firefox that inserted a local
+snippet path. The corrected transfer delivered all 67 UTF-8 bytes once.
+After a plain text box refused a picture, the shelf reopened from the
+edge and the next text drop succeeded. With the extension, the shelf
+kept its eight-pixel gap through text scaling and a hide/reopen cycle.
+The Xvfb regression test also exercises a delayed read, a missing reply,
+an explicit refusal and both Xdnd v4 and v5 success replies.
+
 For **v0.7.10**, in an isolated GNOME Shell 51.2 session on Fedora 45,
 Firefox 162.0.2 offered a linked image and its page address on Wayland.
 An offline Thunderbird 162 draft received a 175×161 PNG matching all

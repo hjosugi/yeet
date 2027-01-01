@@ -85,6 +85,10 @@ jobs:
         run: bash scripts/check-release-metadata.sh
       - name: Exercise repeated Undo and selection after clearing
         run: bash scripts/test-shelf-undo.sh ./target/release/yeet
+      - name: Retry unanswered and rejected GTK drops
+        run: >-
+          xvfb-run -a dbus-run-session -- env YEET_XVFB=1
+          cargo test --locked --test x11_drag -- --ignored
       - name: Launch smoke test
         shell: bash
         run: |

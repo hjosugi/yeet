@@ -134,6 +134,19 @@ impl Ui {
             });
         }
         self.detach(|item| !item.pinned && ids.contains(&item.id));
+        // A drop can leave the keyboard on Yeet while the user continues
+        // typing in the destination. Disarm sent pins as well as removed
+        // items, without clearing a newer selection made during the transfer.
+        self.selected.borrow_mut().retain(|id| !ids.contains(id));
+        self.rebuild_rows();
+        if self.shelf_shown.get() {
+            if let Some(index) = self.first_selected_index() {
+                self.focus_row_without_selection(index);
+            } else {
+                self.list.grab_focus();
+            }
+        }
+        self.hide_after_removal();
     }
 
     pub(super) fn detach(self: &Rc<Self>, matches: impl Fn(&ShelfItem) -> bool) {
@@ -215,7 +228,12 @@ impl Ui {
         let next = next_removal(&removals).map(|index| &removals[index]);
 
         if let Some(next) = next {
-            let label = format!("{}\n{}", tr("restore_items"), next.summary());
+            let label = format!(
+                "{}\n{}\n{}",
+                tr("restore_items"),
+                next.summary(),
+                tr("undo_session")
+            );
             for button in [&self.undo_button, &self.restore_empty] {
                 button.set_tooltip_text(Some(&label));
                 set_button_accessibility(button, &label, "Ctrl+Z");
@@ -256,7 +274,7 @@ impl Ui {
         for entry in self.removals.borrow_mut().drain(..) {
             self.model.borrow_mut().discard(entry.items);
         }
-        self.model.borrow_mut().release_transfers(None);
+        self.model.borrow_mut().end_session();
         self.update_recovery();
     }
 
@@ -279,9 +297,21 @@ impl Ui {
                 return;
             }
         };
-        if !ids.is_empty() {
-            // refresh drops stale IDs and focuses a single row if none remain.
-            self.selected.borrow_mut().clone_from(&entry.selection);
+        if let Some(first) = ids.first() {
+            // A successful drag leaves the list unselected. Undoing a later
+            // removal by button should reveal that item, even far down the list.
+            let mut selected = self.selected.borrow_mut();
+            selected.clone_from(&entry.selection);
+            if !self
+                .model
+                .borrow()
+                .items()
+                .iter()
+                .any(|item| selected.contains(&item.id))
+            {
+                selected.clear();
+                selected.insert(*first);
+            }
         }
         if !entry.items.is_empty() {
             let previous = match entry.state {

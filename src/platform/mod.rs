@@ -21,6 +21,8 @@ pub mod win32_dnd;
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
+pub use x11::watch_legacy_drop_refusals;
+#[cfg(target_os = "linux")]
 mod xdnd;
 
 use gtk::gdk;

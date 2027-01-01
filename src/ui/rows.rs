@@ -1,7 +1,7 @@
 //! Shelf rows and their per-item actions. Callbacks use the stable item
 //! identity even if a later drop inserts a new row before this one.
 
-use super::drag_source::offers_text;
+use super::drag_source::{drag_hint, offers_text};
 use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, reveal_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
@@ -118,7 +118,12 @@ impl Ui {
         // Keep both ends of a file name. A shared prefix often hides
         // the only difference between two revisions. Avoid injecting
         // hyphens into file names when wrapping them onto a second line.
-        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        let passage = offers_text(item) && item.shortcut_uri().is_none();
+        name.set_ellipsize(if passage {
+            gtk::pango::EllipsizeMode::End
+        } else {
+            gtk::pango::EllipsizeMode::Middle
+        });
         let attrs = gtk::pango::AttrList::new();
         attrs.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
         name.set_attributes(Some(&attrs));
@@ -151,17 +156,17 @@ impl Ui {
                 tooltip.set_text(Some(&format!("{detail}\n{}", tr("missing_file"))));
                 return true;
             }
-            let selected = ui.selected.borrow();
-            let pinned = ui.model.borrow().items().iter().any(|other| {
-                other.pinned
-                    && (other.id == id || (selected.contains(&id) && selected.contains(&other.id)))
-            });
-            let text = if pinned {
-                format!("{detail}\n{}", tr("drag_pinned"))
-            } else if cfg!(target_os = "linux") {
-                format!("{detail}\n{}", tr("drag_copy"))
+            let hint = {
+                let selected = ui.selected.borrow();
+                let include_selection = selected.contains(&id);
+                drag_hint(ui.model.borrow().items().iter().filter(|other| {
+                    other.id == id || (include_selection && selected.contains(&other.id))
+                }))
+            };
+            let text = if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
+                format!("{excerpt}\n{}\n{hint}", tr("copy_to_body"))
             } else {
-                detail.clone()
+                format!("{detail}\n{hint}")
             };
             tooltip.set_text(Some(&text));
             true
@@ -253,7 +258,8 @@ impl Ui {
         } else {
             title
         };
-        let accessible_description = format!("{tooltip}\n{}", tr("row_help"));
+        let accessible_description =
+            format!("{tooltip}\n{}\n{}", tr("row_help"), tr("drag_result"));
         row.update_property(&[
             gtk::accessible::Property::Label(&accessible_name),
             gtk::accessible::Property::Description(&accessible_description),
@@ -279,12 +285,17 @@ impl Ui {
         {
             let ui = self.clone();
             pin.connect_clicked(move |_| {
-                if let Some(index) = ui.item_index(id)
-                    && let Err(error) = ui.model.borrow_mut().toggle_pinned(index)
-                {
+                let Some(index) = ui.item_index(id) else {
+                    return;
+                };
+                if let Err(error) = ui.model.borrow_mut().toggle_pinned(index) {
                     eprintln!("yeet: {error:#}");
+                    return;
                 }
-                ui.refresh();
+                // Keep the pin under the pointer even when no row is
+                // selected or the selection starts above the viewport.
+                ui.rebuild_rows();
+                ui.focus_row_without_selection(index);
             });
         }
         {
@@ -428,6 +439,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
     // Build a menu only for the row the user actually opens. Hundreds
     // of shelf rows should not mean hundreds of hidden popovers.
     let ui = Rc::downgrade(ui);
+    let anchor = row.downgrade();
     let show = move |parent: Option<gtk::Widget>, x: f64, y: f64| {
         let (Some(parent), Some(ui)) = (parent, ui.upgrade()) else {
             return;
@@ -523,7 +535,17 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             action(tr("remove_item")).connect_clicked(move |_| ui.remove_item(id));
         }
         popover.set_child(Some(&menu));
-        popover.connect_closed(|popover| popover.unparent());
+        let anchor = anchor.clone();
+        popover.connect_closed(move |popover| {
+            // Returning through normal list navigation selects only the
+            // focused row. Restore focus before removing the focused menu.
+            if let Some(row) = anchor.upgrade()
+                && row.root().is_some()
+            {
+                row.grab_focus();
+            }
+            popover.unparent();
+        });
         popover.popup();
     };
     let keys = gtk::EventControllerKey::new();

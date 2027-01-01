@@ -114,6 +114,17 @@ messages! {
         "Drags that include pinned items always copy.",
         "ピン留めした項目を含む場合は常にコピーします。",
     ),
+    "drag_result" => (
+        "Yeet removes the items you send from the shelf unless they’re pinned.",
+        "渡した項目のうち、ピン留めしていないものが棚から外れます。",
+    ),
+    "drag_as_files" => ("Send as files", "ファイルとして渡す"),
+    "mixed_files" => (
+        "Mixed items are shared as files. To paste into a message, select only text and links.",
+        "まとめてファイルとして渡します。本文に貼るには文章とリンクだけを選んでください。",
+    ),
+    "next_pin" => ("Next pin", "次のピンへ"),
+    "next_pin_hint" => ("Go to the next pinned item", "次のピン留め項目に移動"),
     "empty_help" => (
         "The shelf is empty. Drop files, folders, pictures, links or text here.",
         "棚は空です。ファイル、フォルダー、画像、リンク、文章をここにドロップしてください。",
@@ -126,7 +137,12 @@ messages! {
         "Remove all unpinned items from shelf",
         "ピン留めしていない項目をすべて棚から外す",
     ),
+    "clear_unpinned_count" => ("Clear unpinned ({count})", "ピンなし{count}件を外す"),
     "restore_items" => ("Restore to shelf (Ctrl+Z, 5 min)", "棚に戻す (Ctrl+Z・5分以内)"),
+    "undo_session" => (
+        "Quitting Yeet clears undo history.",
+        "Yeet を終了すると元に戻せなくなります。",
+    ),
     "undo" => ("Undo", "戻す"),
     "undo_previous" => ("Undo earlier", "前の操作を戻す"),
     "drag_all" => ("Drag all items", "すべてをドラッグ"),
@@ -198,8 +214,24 @@ messages! {
     "hide_when_empty" => ("Hide when empty", "空になったら隠す"),
     "restore_shelf" => ("Restore shelf at launch", "起動時に棚を復元"),
     "restore_shelf_hint" => (
-        "Load saved items, including pins, the next time Yeet starts.",
-        "次回の起動時に、ピン留めを含む保存済みの項目を読み込みます。",
+        "Restore saved items, including pins, the next time Yeet starts. Undo history expires on quit.",
+        "次回の起動時にピン留めを含む保存済みの項目を読み込みます。取り消し履歴は終了時に消えます。",
+    ),
+    "restore_off" => (
+        "Next time, Yeet starts with an empty temporary shelf. Your saved items stay on disk.",
+        "次回は空の一時棚で起動します。保存済みの項目はそのまま残ります。",
+    ),
+    "restore_temporary" => (
+        "Turn this on to combine your current and saved items now. Otherwise, even temporary pins expire on quit.",
+        "オンにすると今の項目と保存済みの項目をまとめて保存します。オフのまま終了すると、一時棚のピン留めも消えます。",
+    ),
+    "temporary_shelf" => (
+        "Temporary shelf. To keep these items, turn on Restore shelf at launch in Settings before quitting.",
+        "一時棚です。項目を残すには終了前に設定で「起動時に棚を復元」をオンにしてください。",
+    ),
+    "restore_failed" => (
+        "Couldn’t change the restore setting. Try again.",
+        "復元の設定を変更できませんでした。もう一度お試しください。",
     ),
     "deduplicate_items" => ("Ignore duplicate items", "重複項目を追加しない"),
     "stack_multi_drop" => ("Select items dropped together", "一括追加した項目を選択"),
@@ -264,6 +296,7 @@ messages! {
         "Space または Enter で項目かプレビューを開き、Ctrl+C でコピー、Delete で棚から外します。",
     ),
     "text_preview" => ("Text preview", "文章のプレビュー"),
+    "link_preview" => ("Link preview", "リンクのプレビュー"),
     "pdf_preview" => ("First page of the PDF", "PDF の1ページ目"),
     "preview_help" => ("Press Escape to close the preview.", "Esc でプレビューを閉じます。"),
     "copy_to_body" => (

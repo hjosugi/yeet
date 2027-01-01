@@ -14,7 +14,7 @@
 use super::ScreenEdge;
 use gtk::gdk;
 use gtk::prelude::*;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::sync::atomic::{AtomicI8, Ordering};
 use std::time::Duration;
 use x11rb::connection::Connection;
@@ -47,6 +47,9 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DOCK,
         _NET_WM_WINDOW_TYPE_UTILITY,
+        XdndAware,
+        XdndFinished,
+        XdndSelection,
     }
 }
 
@@ -95,6 +98,57 @@ fn xid(window: &gtk::Window) -> Option<Window> {
     let surface = window.surface()?;
     let surface = surface.downcast::<gdk4_x11::X11Surface>().ok()?;
     Some(surface.xid() as Window)
+}
+
+// GTK before 4.24 emits dnd-finished even when XdndFinished reports
+// failure. Only protocol v5 defines the success bit. Older targets leave
+// it at zero even on success.
+pub fn watch_legacy_drop_refusals(refused: impl Fn() + 'static) {
+    use gdk4_x11::{X11Display, x11::xlib};
+    if gtk::minor_version() >= 24 {
+        return;
+    }
+    let Some(display) = gdk::Display::default().and_downcast::<X11Display>() else {
+        return;
+    };
+    let Some(finished) = with_session(|s| s.atoms.XdndFinished) else {
+        return;
+    };
+    // SAFETY: GDK owns this XEvent for the duration of the callback. Read
+    // the client_message member only after checking the union discriminant.
+    unsafe {
+        display.connect_xevent(move |_, event| {
+            if let Some(event) = event.as_ref()
+                && event.get_type() == xlib::ClientMessage
+            {
+                let message = &event.client_message;
+                if message.message_type == xlib::Atom::from(finished)
+                    && message.format == 32
+                    && message.data.get_long(1) & 1 == 0
+                    && is_our_v5_drop(message.window as Window, message.data.get_long(0) as Window)
+                {
+                    refused();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+}
+
+fn is_our_v5_drop(source: Window, target: Window) -> bool {
+    with_session(|s| {
+        let owner = s
+            .connection
+            .get_selection_owner(s.atoms.XdndSelection)
+            .ok()?;
+        let version = s
+            .connection
+            .get_property(false, target, s.atoms.XdndAware, AtomEnum::ATOM, 0, 1)
+            .ok()?;
+        Some(owner.reply().ok()?.owner == source && version.reply().ok()?.value32()?.next()? >= 5)
+    })
+    .flatten()
+    .unwrap_or(false)
 }
 
 /// Write an EWMH atom-list property. Effective only before the window is
@@ -183,6 +237,20 @@ fn prepare_shelf(window: &gtk::Window) {
     let Some(xid) = xid(window) else {
         return;
     };
+    // Large text can expand the shelf after the reveal animation. Account
+    // for actual resizes without snapping back while the user moves it.
+    if let Some(surface) = window.surface() {
+        let size = Cell::new((0, 0));
+        let weak = window.downgrade();
+        surface.connect_layout(move |_, width, height| {
+            if size.replace((width, height)) != (width, height)
+                && let Some(window) = weak.upgrade()
+                && window.is_mapped()
+            {
+                place_shelf_on_current_monitor(&window, current_edge());
+            }
+        });
+    }
     with_session(|session| {
         set_atoms(
             session,

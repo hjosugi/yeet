@@ -32,6 +32,14 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.11" date="2027-01-01">
+      <description>
+        <p>Drag text and links back into Firefox on GNOME, including when the
+        Shell extension is off. Retry a rejected drop from the same shelf.</p>
+        <p>Jump to the next pin on a long shelf. Starting with restore off
+        now leaves saved items intact while you use a temporary shelf.</p>
+      </description>
+    </release>
     <release version="0.7.10" date="2027-01-01">
       <description>
         <p>Images dragged from Firefox on Wayland now arrive as PNG

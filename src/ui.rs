@@ -6,6 +6,15 @@ mod preview;
 mod removal;
 mod rows;
 
+// Keep the literal MIME spellings in sync on the two sides of a drag.
+#[cfg(any(not(target_os = "windows"), test))]
+mod plain_text {
+    pub(super) const UTF8: &str = "text/plain;charset=utf-8";
+    pub(super) const SPACED_UTF8: &str = "text/plain; charset=utf-8";
+    pub(super) const PLAIN: &str = "text/plain";
+    pub(super) const PLAIN_TEXT_FORMATS: [&str; 3] = [UTF8, SPACED_UTF8, PLAIN];
+}
+
 use crate::platform;
 use crate::services::{DesktopAction, DesktopServices};
 use directories::ProjectDirs;
@@ -50,6 +59,7 @@ pub struct Ui {
     footer: gtk::Box,
     move_handle: gtk::WindowHandle,
     drag_all: gtk::Label,
+    next_pin: gtk::Button,
     refreshing: Cell<bool>,
     empty: gtk::Label,
     restore_empty: gtk::Button,
@@ -63,8 +73,8 @@ pub struct Ui {
     restore_original: gtk::Button,
     pending_hide: Cell<Option<glib::SourceId>>,
     clipboard_button: gtk::Button,
-    clipboard_notice: gtk::Label,
-    clipboard_notice_timer: Cell<Option<glib::SourceId>>,
+    notice: gtk::Label,
+    notice_timer: Cell<Option<glib::SourceId>>,
     preferences_button: gtk::Button,
     revealer: gtk::Revealer,
     edges: RefCell<Vec<gtk::Window>>,
@@ -86,6 +96,8 @@ pub struct Ui {
     drag_generation: Cell<u64>,
     desktop_services: RefCell<Option<DesktopServices>>,
     drag_active: Cell<bool>,
+    #[cfg(target_os = "linux")]
+    pending_x11_drop: RefCell<Option<drag_source::X11Drop>>,
     /// Set once the user grabs the move handle.
     ///
     /// Until then the shelf is anchored to the configured edge, and sampling
@@ -117,7 +129,7 @@ struct EdgeLayout {
 impl Ui {
     pub fn new(app: &gtk::Application) -> Rc<Self> {
         install_css();
-        let settings = Settings::load();
+        let mut settings = Settings::load();
         set_language(settings.language);
         apply_theme(settings.theme);
         apply_shelf_opacity(settings.shelf_opacity);
@@ -142,6 +154,7 @@ impl Ui {
         platform::configure_shelf(&shelf, settings.edge);
 
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        outer.add_css_class("yeet-content");
         outer.set_margin_top(8);
         outer.set_margin_bottom(8);
         outer.set_margin_start(8);
@@ -160,9 +173,9 @@ impl Ui {
         move_handle.set_accessible_role(gtk::AccessibleRole::Button);
 
         let count = gtk::Label::new(Some("0"));
-
+        // Keep the fraction on one line. A wrapping label here also makes
+        // GTK 4.14 disagree about the toolbar height during the reveal.
         count.set_hexpand(true);
-        count.set_wrap(true);
         count.set_xalign(0.0);
         count.set_accessible_role(gtk::AccessibleRole::Status);
         let hide = gtk::Button::from_icon_name("window-minimize-symbolic");
@@ -175,6 +188,10 @@ impl Ui {
         drag_all.set_halign(gtk::Align::Fill);
         drag_all.set_cursor_from_name(Some("grab"));
         header.append(&drag_all);
+        let next_pin = gtk::Button::new();
+        next_pin.add_css_class("flat");
+        next_pin.set_visible(false);
+        header.append(&next_pin);
         outer.append(&header);
 
         let list = gtk::ListBox::new();
@@ -210,12 +227,19 @@ impl Ui {
         }
         placeholder.append(&restore_empty);
         list.set_placeholder(Some(&placeholder));
+        // GtkListBox already scrolls to its cursor. Scrolling the viewport
+        // too can take us back to the top when the list itself gets focus
+        // after a drop or before a rebuilt row has coordinates.
+        let viewport = gtk::Viewport::builder()
+            .scroll_to_focus(false)
+            .child(&list)
+            .build();
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             // Two normal rows, or one two-line name at double text scale.
             .min_content_height(104)
             .vexpand(true)
-            .child(&list)
+            .child(&viewport)
             .build();
         list.set_adjustment(Some(&scroll.vadjustment()));
         outer.append(&scroll);
@@ -224,7 +248,7 @@ impl Ui {
         missing_notice.set_accessible_role(gtk::AccessibleRole::Status);
         missing_notice.set_visible(false);
         missing_notice.add_css_class("shelf-footer");
-        missing_notice.add_css_class("missing-hint");
+        missing_notice.add_css_class("shelf-hint");
         let missing_name = gtk::Label::new(None);
         missing_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         missing_name.set_max_width_chars(24);
@@ -241,19 +265,20 @@ impl Ui {
         missing_notice.append(&restore_original);
         outer.append(&missing_notice);
 
-        let clipboard_notice = gtk::Label::new(None);
-        clipboard_notice.set_accessible_role(gtk::AccessibleRole::Status);
-        clipboard_notice.set_wrap(true);
-        clipboard_notice.set_max_width_chars(24);
-        clipboard_notice.set_justify(gtk::Justification::Center);
-        clipboard_notice.add_css_class("shelf-footer");
-        clipboard_notice.set_visible(false);
-        outer.append(&clipboard_notice);
+        let notice = gtk::Label::new(None);
+        notice.set_accessible_role(gtk::AccessibleRole::Status);
+        notice.set_wrap(true);
+        notice.set_max_width_chars(24);
+        notice.set_justify(gtk::Justification::Center);
+        notice.add_css_class("shelf-footer");
+        notice.add_css_class("shelf-hint");
+        notice.set_visible(false);
+        outer.append(&notice);
 
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         footer.add_css_class("shelf-footer");
         footer.set_accessible_role(gtk::AccessibleRole::Toolbar);
-        let clear = gtk::Button::from_icon_name("edit-clear-all-symbolic");
+        let clear = gtk::Button::new();
         clear.add_css_class("flat");
         let clipboard = gtk::Button::from_icon_name("edit-paste-symbolic");
         clipboard.add_css_class("flat");
@@ -291,10 +316,12 @@ impl Ui {
             ShelfModel::load_with_deduplication(state_path.clone(), settings.deduplicate_items)
                 .unwrap_or_else(|error| {
                     eprintln!("yeet: could not restore shelf: {error}");
-                    ShelfModel::empty(state_path)
+                    // Never replace an unreadable shelf on the next edit.
+                    settings.restore_shelf = false;
+                    ShelfModel::temporary(state_path)
                 })
         } else {
-            ShelfModel::empty(state_path)
+            ShelfModel::temporary(state_path)
         };
         let ui = Rc::new(Self {
             _hold: hold,
@@ -309,6 +336,7 @@ impl Ui {
             footer,
             move_handle,
             drag_all,
+            next_pin,
             refreshing: Cell::new(false),
             empty: empty.clone(),
             restore_empty: restore_empty.clone(),
@@ -322,8 +350,8 @@ impl Ui {
             restore_original: restore_original.clone(),
             pending_hide: Cell::new(None),
             clipboard_button: clipboard.clone(),
-            clipboard_notice,
-            clipboard_notice_timer: Cell::new(None),
+            notice,
+            notice_timer: Cell::new(None),
             preferences_button: preferences.clone(),
             revealer,
             edges: RefCell::new(Vec::new()),
@@ -337,11 +365,15 @@ impl Ui {
             drag_generation: Cell::new(0),
             desktop_services: RefCell::new(None),
             drag_active: Cell::new(false),
+            #[cfg(target_os = "linux")]
+            pending_x11_drop: RefCell::new(None),
             shelf_moved: Cell::new(settings_shelf_position.is_some()),
             position_sampler: Cell::new(None),
             edge_layout: RefCell::new(None),
         });
 
+        #[cfg(target_os = "linux")]
+        drag_source::watch_x11_refusals(&ui);
         ui.apply_language();
         {
             let ui = ui.clone();
@@ -393,6 +425,30 @@ impl Ui {
             });
         }
         add_drag_source(&ui.drag_all, &ui, None);
+        {
+            let weak = Rc::downgrade(&ui);
+            ui.next_pin.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    let index =
+                        next_pinned_index(ui.model.borrow().items(), ui.first_selected_index());
+                    if let Some(index) = index {
+                        ui.focus_row(index, false);
+                    }
+                }
+            });
+            let weak = Rc::downgrade(&ui);
+            let previous_page = Cell::new(0.);
+            scroll.vadjustment().connect_changed(move |adjustment| {
+                let page = adjustment.page_size();
+                let previous = previous_page.replace(page);
+                if let Some(ui) = weak.upgrade() {
+                    if ui.notice.is_visible() && page < previous {
+                        ui.keep_last_row_visible(adjustment, previous);
+                    }
+                    ui.update_pin_jump();
+                }
+            });
+        }
         // Capture phase, because `GtkWindowHandle` claims the press to start
         // the window move and a bubbling gesture would never see it.
         {
@@ -598,11 +654,7 @@ impl Ui {
         };
         self.refresh();
         if toggle {
-            if self.shelf_shown.get() {
-                self.hide();
-            } else {
-                self.show(None);
-            }
+            self.toggle();
         } else if added || (!hidden && !self.model.borrow().items().is_empty()) {
             self.show(None);
         } else {
@@ -657,7 +709,7 @@ impl Ui {
                     && let Some(ui) = weak.upgrade()
                     && !ui.drag_active.get()
                 {
-                    ui.show(Some(&screen));
+                    ui.present_shelf(Some(&screen));
                 }
             });
             edge.add_controller(click);
@@ -801,13 +853,69 @@ impl Ui {
         self.count.set_text(&if count == 0 || total == 1 {
             total.to_string()
         } else {
-            format!("{count}/\u{200b}{total}")
+            format!("{count}/{total}")
         });
         update_selection_accessibility(&self.list);
     }
 
     fn refresh(self: &Rc<Self>) {
-        self.clear_clipboard_notice();
+        self.rebuild_rows();
+        if self.shelf_shown.get() {
+            self.focus_selection();
+        }
+    }
+
+    // End brings the row into view but can leave its bottom padding
+    // outside the viewport. Keep it reachable while a notice is shown.
+    fn keep_last_row_visible(&self, adjustment: &gtk::Adjustment, previous: f64) {
+        let index = self.model.borrow().items().len() as i32 - 1;
+        let Some(row) = self.list.row_at_index(index) else {
+            return;
+        };
+        let bounds = row.allocation();
+        let center = f64::from(bounds.y() + bounds.height() / 2);
+        let value = adjustment.value();
+        if value > 0. && center <= value + previous {
+            reveal_row_after_layout(&row, adjustment.clone(), move |_, adjustment| {
+                adjustment.value() == value
+            });
+        }
+    }
+
+    fn update_pin_jump(&self) {
+        let scrolls = self
+            .list
+            .adjustment()
+            .is_some_and(|a| a.upper() > a.page_size());
+        self.next_pin
+            .set_visible(scrolls && self.model.borrow().items().iter().any(|i| i.pinned));
+    }
+
+    fn update_shelf_actions(&self, items: &[ShelfItem]) {
+        let removable = items.iter().filter(|item| !item.pinned).count();
+        self.clear_button.set_sensitive(removable > 0);
+        // The selection count can be identical to the number of unpinned
+        // items even when the two sets differ. Name the scope on the button.
+        let clear_text = tr("clear_unpinned_count").replace("{count}", &removable.to_string());
+        self.clear_button.set_label(&clear_text);
+        let clear_label = format!("{} ({removable})", tr("clear_unpinned"));
+        self.clear_button
+            .set_tooltip_text((removable > 0).then_some(clear_label.as_str()));
+        set_button_accessibility(&self.clear_button, &clear_label, "");
+        self.drag_all.set_visible(items.len() > 1);
+        self.drag_all
+            .set_text(&format!("{} ({})", tr("drag_all"), items.len()));
+        let hint = drag_source::drag_hint(items.iter());
+        self.drag_all.set_tooltip_text(Some(&hint));
+        self.drag_all
+            .update_property(&[gtk::accessible::Property::Description(&hint)]);
+        if let Some(services) = self.desktop_services.borrow().as_ref() {
+            services.update_count(items.len());
+        }
+    }
+
+    fn rebuild_rows(self: &Rc<Self>) {
+        self.reset_notice();
         self.update_recovery();
         // Ignore partial selections while replacing the list. Row indices
         // refer to the old model until the rebuild is complete.
@@ -826,26 +934,7 @@ impl Ui {
         let model = self.model.borrow();
         let items = model.items();
         self.originals.borrow_mut().sync(self, items);
-        let removable = items.iter().filter(|item| !item.pinned).count();
-        self.clear_button.set_sensitive(removable > 0);
-        let clear_label = format!("{} ({removable})", tr("clear_unpinned"));
-        self.clear_button
-            .set_tooltip_text((removable > 0).then_some(clear_label.as_str()));
-        set_button_accessibility(&self.clear_button, &clear_label, "");
-        self.drag_all.set_visible(items.len() > 1);
-        self.drag_all
-            .set_text(&format!("{} ({})", tr("drag_all"), items.len()));
-        self.drag_all
-            .set_tooltip_text(Some(tr(if items.iter().any(|item| item.pinned) {
-                "drag_pinned"
-            } else if cfg!(target_os = "linux") {
-                "drag_copy"
-            } else {
-                "drag_all"
-            })));
-        if let Some(services) = self.desktop_services.borrow().as_ref() {
-            services.update_count(items.len());
-        }
+        self.update_shelf_actions(items);
         for (index, (item, title)) in items.iter().zip(rows::display_titles(items)).enumerate() {
             let row = self.item_row(item, title, index, items.len());
             self.list.append(&row);
@@ -856,9 +945,7 @@ impl Ui {
         drop(model);
         self.refreshing.set(false);
         self.sync_selection();
-        if self.shelf_shown.get() {
-            self.focus_selection();
-        }
+        self.update_pin_jump();
     }
 
     fn focus_selection(&self) {
@@ -867,6 +954,13 @@ impl Ui {
         } else {
             self.focus_row(0, false);
         }
+    }
+
+    // An explicit click or shortcut should direct Ctrl+Z to the shelf.
+    // A drag hovering over the edge must leave the other app in control.
+    fn present_shelf(self: &Rc<Self>, monitor: Option<&gdk::Monitor>) {
+        self.show(monitor);
+        self.shelf.present();
     }
 
     fn show(self: &Rc<Self>, monitor: Option<&gdk::Monitor>) {
@@ -964,7 +1058,7 @@ impl Ui {
 
     fn hide(self: &Rc<Self>) {
         self.cancel_pending_hide();
-        self.clear_clipboard_notice();
+        self.reset_notice();
         self.shelf_shown.set(false);
         self.summoned_by_drag.set(false);
         self.update_position_sampler();
@@ -986,7 +1080,7 @@ impl Ui {
         if self.shelf_shown.get() {
             self.hide();
         } else {
-            self.show(None);
+            self.present_shelf(None);
         }
     }
 
@@ -1012,7 +1106,8 @@ impl Ui {
         items
     }
 
-    fn copy_selected(&self) {
+    fn copy_selected(self: &Rc<Self>) {
+        self.reset_notice();
         let Some(display) = gdk::Display::default() else {
             return;
         };
@@ -1035,7 +1130,11 @@ impl Ui {
         if copy_snippets(&items, &display.clipboard()) {
             return;
         }
-        drag_source::copy_files(&items, &display.clipboard());
+        if drag_source::copy_files(&items, &display.clipboard()) && drag_source::mixed_files(&items)
+        {
+            drop(model);
+            self.show_notice(tr("mixed_files"));
+        }
     }
 
     fn selected_paths(&self) -> Vec<PathBuf> {
@@ -1144,19 +1243,9 @@ impl Ui {
         let Some(adjustment) = self.list.adjustment() else {
             return;
         };
-        row.add_tick_callback(move |row, _| {
-            if row.height() == 0 {
-                return glib::ControlFlow::Continue;
-            }
-            if row.has_focus() {
-                let bounds = row.allocation();
-                adjustment.clamp_page(
-                    f64::from(bounds.y()),
-                    f64::from(bounds.y() + bounds.height()),
-                );
-            }
-            glib::ControlFlow::Break
-        });
+        // Files can still own the keyboard after a drop. The shelf's
+        // focus row must scroll into view even in an inactive window.
+        reveal_row_after_layout(row, adjustment, |row, _| row.is_focus());
     }
 
     fn navigate_items(&self, navigation: Navigation, extend_selection: bool) {
@@ -1260,6 +1349,9 @@ impl Ui {
         self.move_handle
             .update_property(&[gtk::accessible::Property::Label(tr("move_shelf"))]);
         self.move_handle.set_tooltip_text(Some(tr("move_shelf")));
+        self.next_pin.set_label(tr("next_pin"));
+        self.next_pin.set_tooltip_text(Some(tr("next_pin_hint")));
+        set_button_accessibility(&self.next_pin, tr("next_pin_hint"), "");
         self.shelf.update_property(&[
             gtk::accessible::Property::Label(tr("shelf_title")),
             gtk::accessible::Property::Description(tr("shelf_description")),
@@ -1292,28 +1384,32 @@ impl Ui {
             .update_property(&[gtk::accessible::Property::Description(&description)]);
     }
 
-    fn clear_clipboard_notice(&self) {
-        if let Some(timer) = self.clipboard_notice_timer.take() {
+    fn reset_notice(&self) {
+        if let Some(timer) = self.notice_timer.take() {
             timer.remove();
         }
-        self.clipboard_notice.set_visible(false);
+        let temporary = self.model.borrow().is_temporary();
+        self.notice.set_visible(temporary);
+        if temporary {
+            self.notice.set_text(tr("temporary_shelf"));
+        }
     }
 
-    fn show_empty_clipboard(self: &Rc<Self>) {
+    fn show_notice(self: &Rc<Self>, message: &str) {
         if !self.shelf_shown.get() {
             return;
         }
-        self.clear_clipboard_notice();
-        self.clipboard_notice.set_text(tr("clipboard_empty"));
-        self.clipboard_notice.set_visible(true);
+        self.reset_notice();
+        self.notice.set_text(message);
+        self.notice.set_visible(true);
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(Duration::from_secs(4), move || {
             if let Some(ui) = weak.upgrade() {
-                ui.clipboard_notice_timer.take();
-                ui.clipboard_notice.set_visible(false);
+                ui.notice_timer.take();
+                ui.reset_notice();
             }
         });
-        self.clipboard_notice_timer.set(Some(timer));
+        self.notice_timer.set(Some(timer));
     }
 
     /// Read through OLE: GTK's Win32 clipboard does not see files copied as
@@ -1329,7 +1425,7 @@ impl Ui {
         let received = win32_dnd::read_clipboard()
             .is_some_and(|incoming| drop_target::receive_incoming(self, incoming, None));
         if !received {
-            self.show_empty_clipboard();
+            self.show_notice(tr("clipboard_empty"));
         }
     }
 
@@ -1362,7 +1458,7 @@ impl Ui {
             {
                 return;
             }
-            ui.show_empty_clipboard();
+            ui.show_notice(tr("clipboard_empty"));
         });
     }
 
@@ -1383,6 +1479,7 @@ impl Ui {
             .margin_start(20)
             .margin_end(20)
             .build();
+        grid.add_css_class("yeet-content");
         let settings = self.settings.borrow().clone();
         // Offered everywhere so the mode is discoverable, but only usable
         // where a drag can actually be noticed; the tooltip says which of the
@@ -1401,10 +1498,6 @@ impl Ui {
         let restore = gtk::Switch::builder()
             .active(settings.restore_shelf)
             .build();
-        restore.set_tooltip_text(Some(tr("restore_shelf_hint")));
-        restore.update_property(&[gtk::accessible::Property::Description(tr(
-            "restore_shelf_hint",
-        ))]);
         let deduplicate_items = gtk::Switch::builder()
             .active(settings.deduplicate_items)
             .build();
@@ -1479,12 +1572,12 @@ impl Ui {
         add_setting_row(&grid, 3, tr("deduplicate_items"), &deduplicate_items);
         add_setting_row(&grid, 4, tr("stack_multi_drop"), &stack_multi_drop);
         add_setting_row(&grid, 5, tr("start_session"), &autostart);
-        add_setting_row(&grid, 6, tr("edge_width"), &strip);
-        add_setting_row(&grid, 7, tr("shelf_opacity"), &opacity);
-        add_setting_row(&grid, 8, tr("theme"), &theme);
-        add_setting_row(&grid, 9, tr("language"), &language);
-        add_setting_row(&grid, 10, tr("reduced_motion"), &reduced_motion);
-        add_setting_row(&grid, 11, tr("screen_edge"), &edge);
+        add_setting_row(&grid, 6, tr("screen_edge"), &edge);
+        add_setting_row(&grid, 7, tr("edge_width"), &strip);
+        add_setting_row(&grid, 8, tr("shelf_opacity"), &opacity);
+        add_setting_row(&grid, 9, tr("theme"), &theme);
+        add_setting_row(&grid, 10, tr("language"), &language);
+        add_setting_row(&grid, 11, tr("reduced_motion"), &reduced_motion);
         let disabled_outputs_row = if cfg!(target_os = "windows") {
             add_setting_row(&grid, 12, tr("global_hotkey"), &global_hotkey_control);
             grid.attach(&global_hotkey_error, 0, 13, 2, 1);
@@ -1517,6 +1610,10 @@ impl Ui {
             grid.attach(&hint, 0, 0, 2, 1);
             edge.connect_selected_notify(move |edge| update(&hint, edge));
         }
+        let restore_detail = restore_explanation();
+        grid.insert_row(3);
+        grid.attach(&restore_detail, 0, 3, 2, 1);
+        self.describe_restore(&restore, &restore_detail);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
@@ -1538,9 +1635,24 @@ impl Ui {
                 ui.apply_drag_watch();
             });
         }
-        connect_setting(&restore, self, |settings, value| {
-            settings.restore_shelf = value
-        });
+        {
+            let ui = self.clone();
+            restore.connect_active_notify(move |switch| {
+                let active = switch.is_active();
+                let previous = ui.settings.borrow().restore_shelf;
+                if active == previous {
+                    return;
+                }
+                if let Err(error) = ui.change_restore(active) {
+                    switch.set_active(previous);
+                    ui.describe_restore(switch, &restore_detail);
+                    eprintln!("yeet: could not change restore setting: {error}");
+                    restore_detail.set_visible_child_name("restore_failed");
+                } else {
+                    ui.describe_restore(switch, &restore_detail);
+                }
+            });
+        }
         connect_setting(&deduplicate_items, self, |settings, value| {
             settings.deduplicate_items = value
         });
@@ -1715,6 +1827,32 @@ impl Ui {
         window.present();
     }
 
+    fn describe_restore(&self, switch: &gtk::Switch, detail: &gtk::Stack) {
+        let key = if self.model.borrow().is_temporary() {
+            "restore_temporary"
+        } else if switch.is_active() {
+            "restore_shelf_hint"
+        } else {
+            "restore_off"
+        };
+        switch.update_property(&[gtk::accessible::Property::Description(tr(key))]);
+        detail.set_visible_child_name(key);
+    }
+
+    fn change_restore(self: &Rc<Self>, active: bool) -> std::io::Result<()> {
+        let resume = active && self.model.borrow().is_temporary();
+        persist_restore_change(
+            &mut self.settings.borrow_mut(),
+            &mut self.model.borrow_mut(),
+            active,
+            Settings::save,
+        )?;
+        if resume {
+            self.refresh();
+        }
+        Ok(())
+    }
+
     fn save_settings(&self) {
         if let Err(error) = self.settings.borrow().save() {
             eprintln!("yeet: settings: {error}");
@@ -1781,6 +1919,49 @@ fn global_hotkey_error_text(error: &platform::GlobalHotkeyError) -> String {
     }
 }
 
+// A failed settings write must never publish temporary items. If the
+// subsequent merge fails, restore the previous launch behavior as well.
+fn persist_restore_change(
+    settings: &mut Settings,
+    model: &mut ShelfModel,
+    active: bool,
+    mut save: impl FnMut(&Settings) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut next = settings.clone();
+    next.restore_shelf = active;
+    save(&next)?;
+    if active && let Err(error) = model.resume_saving(settings.deduplicate_items) {
+        save(settings)?;
+        return Err(error);
+    }
+    settings.restore_shelf = active;
+    Ok(())
+}
+
+// Reserve the tallest translation so changing the setting never moves
+// another switch under the pointer, even when the dialog is centered.
+fn restore_explanation() -> gtk::Stack {
+    let stack = gtk::Stack::new();
+    for key in [
+        "restore_shelf_hint",
+        "restore_temporary",
+        "restore_off",
+        "restore_failed",
+    ] {
+        let label = gtk::Label::builder()
+            .label(tr(key))
+            .wrap(true)
+            .xalign(0.)
+            .yalign(0.)
+            .build();
+        if key == "restore_failed" {
+            label.set_accessible_role(gtk::AccessibleRole::Alert);
+        }
+        stack.add_named(&label, Some(key));
+    }
+    stack
+}
+
 fn add_setting_row(grid: &gtk::Grid, row: i32, text: &str, control: &impl IsA<gtk::Widget>) {
     let label = gtk::Label::new(Some(text));
     label.set_halign(gtk::Align::Start);
@@ -1836,6 +2017,15 @@ fn apply_theme(theme: Theme) {
         Theme::Light => false,
     };
     settings.set_gtk_application_prefer_dark_theme(dark);
+}
+
+fn next_pinned_index(items: &[ShelfItem], current: Option<usize>) -> Option<usize> {
+    let start = current
+        .map_or(0, |index| index.saturating_add(1))
+        .min(items.len());
+    (start..items.len())
+        .chain(0..start)
+        .find(|&i| items[i].pinned)
 }
 
 fn install_keyboard(ui: &Rc<Ui>) {
@@ -1963,6 +2153,29 @@ fn set_button_accessibility(button: &gtk::Button, label: &str, shortcuts: &str) 
     }
 }
 
+// Changing the offset during allocation can update the adjustment while
+// leaving the viewport at its old position. Check for intervening keyboard
+// or pointer input before scrolling on the next frame.
+fn reveal_row_after_layout(
+    row: &gtk::ListBoxRow,
+    adjustment: gtk::Adjustment,
+    still_needed: impl Fn(&gtk::ListBoxRow, &gtk::Adjustment) -> bool + 'static,
+) {
+    row.add_tick_callback(move |row, _| {
+        if row.height() == 0 {
+            return glib::ControlFlow::Continue;
+        }
+        if still_needed(row, &adjustment) {
+            let bounds = row.allocation();
+            adjustment.clamp_page(
+                f64::from(bounds.y()),
+                f64::from(bounds.y() + bounds.height()),
+            );
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 fn update_selection_accessibility(list: &gtk::ListBox) {
     let selected: HashSet<i32> = list
         .selected_rows()
@@ -2042,6 +2255,7 @@ fn install_css() {
     provider.load_from_data(
         ".yeet-shelf { border: 1px solid alpha(@theme_selected_bg_color, 0.55); border-radius: 12px; }\n\
          .yeet-shelf .boxed-list, .yeet-shelf scrolledwindow, .yeet-shelf viewport { background: transparent; }\n\
+         .yeet-content { min-width: 18em; }\n\
          .yeet-shelf.shelf-dormant { background: transparent; border-color: transparent; }\n\
          .yeet-edge { background: alpha(@theme_selected_bg_color, 0.04); }\n\
          .yeet-edge:drop(active) { background: alpha(@theme_selected_bg_color, 0.65); }\n\
@@ -2051,7 +2265,7 @@ fn install_css() {
          .drag-preview { padding: 8px; border-radius: 10px; background: @theme_bg_color; border: 1px solid @theme_selected_bg_color; }\n\
          .drag-count { min-width: 20px; min-height: 20px; border-radius: 10px; color: @theme_selected_fg_color; background: @theme_selected_bg_color; font-weight: bold; }\n\
          .shelf-footer, .stack-handle, .yeet-shelf .boxed-list > label { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
-         .missing-hint { padding: 4px 8px; }\n\
+         .shelf-hint { padding: 4px 8px; }\n\
          .boxed-list row { background: alpha(@theme_base_color, 0.90); border-radius: 8px; margin-bottom: 3px; transition: 160ms ease-in-out; }\n\
          .row-actions { opacity: 0.72; transition: opacity 160ms ease-in-out; }\n\
          .row-actions.has-pin, .row-actions.actions-revealed, .boxed-list row:selected .row-actions { opacity: 1; }\n\
@@ -2084,6 +2298,49 @@ fn install_css() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_switch_keeps_temporary_items_private_until_both_writes_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shelf.json");
+        let mut saved = ShelfModel::empty(path.clone());
+        saved.add_text("saved").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut model = ShelfModel::temporary(path.clone());
+        model.add_text("temporary").unwrap();
+        let pending = model.items()[0].clone();
+        let mut settings = Settings {
+            restore_shelf: false,
+            ..Settings::default()
+        };
+        let denied = |_: &Settings| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert!(persist_restore_change(&mut settings, &mut model, true, denied).is_err());
+        assert!(model.is_temporary() && !settings.restore_shelf);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let blocker = dir.path().join("shelf.json.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        let mut writes = Vec::new();
+        assert!(
+            persist_restore_change(&mut settings, &mut model, true, |s| {
+                writes.push(s.restore_shelf);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(writes, [true, false]);
+        assert!(model.is_temporary() && !settings.restore_shelf);
+        assert_eq!(model.items(), std::slice::from_ref(&pending));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        std::fs::remove_dir(blocker).unwrap();
+        persist_restore_change(&mut settings, &mut model, true, |_| Ok(())).unwrap();
+        assert!(!model.is_temporary() && settings.restore_shelf);
+        assert_eq!(
+            ShelfModel::load(path).unwrap().items(),
+            [pending, saved.items()[0].clone()]
+        );
+    }
 
     fn edge_layout() -> EdgeLayout {
         EdgeLayout {
@@ -2181,6 +2438,28 @@ mod tests {
             keyboard_action(gdk::Key::a, control),
             Some(KeyboardAction::SelectAll)
         );
+    }
+
+    #[test]
+    fn pin_navigation_wraps_without_reordering_the_shelf() {
+        let mut items: Vec<ShelfItem> = (0..205)
+            .map(|idx| serde_json::from_value(serde_json::json!({"path":idx.to_string()})).unwrap())
+            .collect();
+        assert_eq!(next_pinned_index(&[], None), None);
+        assert_eq!(next_pinned_index(&items, Some(0)), None);
+        items[202].pinned = true;
+        assert_eq!(next_pinned_index(&items, Some(202)), Some(202));
+        items[204].pinned = true;
+        for (current, expected) in [
+            (None, 202),
+            (Some(0), 202),
+            (Some(202), 204),
+            (Some(203), 204),
+            (Some(204), 202),
+            (Some(usize::MAX), 202),
+        ] {
+            assert_eq!(next_pinned_index(&items, current), Some(expected));
+        }
     }
 
     #[test]

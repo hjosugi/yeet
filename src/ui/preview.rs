@@ -20,7 +20,9 @@ impl Ui {
             return;
         };
         let title = super::rows::display_titles(model.items()).swap_remove(index);
-        let source_uri = model.items()[index].source_uri.clone();
+        let item = &model.items()[index];
+        let source_uri = item.source_uri.clone();
+        let snippet = item.managed;
         drop(model);
         let window = gtk::Window::builder()
             .title(&title)
@@ -75,6 +77,7 @@ impl Ui {
         } else if is_pdf(path) {
             match render_pdf_first_page(path) {
                 Ok(preview) => {
+                    window.set_title(Some(&format!("{} — {title}", tr("pdf_preview"))));
                     window.set_child(Some(&picture(&preview, tr("pdf_preview"))));
                     window.connect_destroy(move |_| cleanup_preview_file(&preview));
                 }
@@ -88,6 +91,13 @@ impl Ui {
                 }
             }
         } else if is_text(path) {
+            if snippet {
+                window.set_title(Some(tr(if source_uri.is_some() {
+                    "link_preview"
+                } else {
+                    "text_preview"
+                })));
+            }
             let text = match source_uri {
                 Some(uri) => uri,
                 None => match read_preview(path) {
@@ -110,6 +120,10 @@ impl Ui {
             view.set_editable(false);
             view.set_cursor_visible(false);
             view.set_wrap_mode(gtk::WrapMode::WordChar);
+            view.set_left_margin(16);
+            view.set_right_margin(16);
+            view.set_top_margin(12);
+            view.set_bottom_margin(12);
             view.buffer().set_text(&text);
             view.update_property(&[
                 gtk::accessible::Property::Label(tr("text_preview")),
@@ -140,6 +154,33 @@ fn picture(path: &Path, label: &str) -> gtk::Picture {
 }
 
 const TEXT_LIMIT: usize = 256 * 1024;
+
+// A captured passage can start with the exact URL of another row. Include
+// the next lines on hover without reading a whole document or changing its
+// saved contents.
+pub(super) fn text_excerpt(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes).replace('\0', "�");
+    let lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    let excerpt = lines
+        .take(3)
+        .map(|line| {
+            let mut chars = line.chars();
+            let mut part = chars.by_ref().take(80).collect::<String>();
+            if chars.next().is_some() {
+                part.push('…');
+            }
+            part
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!excerpt.is_empty()).then_some(excerpt)
+}
 
 fn read_preview(path: &Path) -> io::Result<String> {
     let mut bytes = Vec::new();
@@ -362,6 +403,18 @@ fn cleanup_preview_file(path: &Path) {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn an_excerpt_distinguishes_a_quote_starting_with_a_link_from_the_link_alone() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(text_excerpt(file.path()), None);
+        let url = "https://example.org/notes";
+        let contents = format!("{url}\r\n\n明日の相談会\0 🍵\n{}\nmore", "a".repeat(4096));
+        fs::write(file.path(), &contents).unwrap();
+        let expected = format!("{url}\n明日の相談会� 🍵\n{}…", "a".repeat(80));
+        assert_eq!(text_excerpt(file.path()), Some(expected));
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), contents);
+    }
 
     #[test]
     fn text_preview_bounds_reads_and_replaces_embedded_nuls() {

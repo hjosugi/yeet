@@ -3,6 +3,8 @@
 
 use super::Ui;
 #[cfg(not(target_os = "windows"))]
+use super::plain_text;
+#[cfg(not(target_os = "windows"))]
 use super::rows::item_icon;
 use gtk::{gdk, prelude::*};
 #[cfg(not(target_os = "windows"))]
@@ -14,6 +16,7 @@ use uuid::Uuid;
 use yeet::drag::DragOffer;
 #[cfg(not(target_os = "windows"))]
 use yeet::drag::{DragCompletion, DropEffect};
+use yeet::i18n::tr;
 use yeet::model::ShelfItem;
 
 fn drag_request<'a>(
@@ -68,6 +71,13 @@ fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
         if payload.mime_type.starts_with("text/")
             && let Ok(text) = std::str::from_utf8(bytes.as_ref())
         {
+            // If GTK synthesizes UTF8_STRING from the file list on XWayland,
+            // Firefox gets the path of note.txt instead of its contents.
+            if payload.mime_type == plain_text::PLAIN {
+                for mime in [plain_text::UTF8, plain_text::SPACED_UTF8] {
+                    providers.push(gdk::ContentProvider::for_bytes(mime, &bytes));
+                }
+            }
             providers.push(gdk::ContentProvider::for_value(&text.to_value()));
         } else if payload.mime_type.starts_with("image/")
             && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
@@ -145,8 +155,70 @@ fn drag_out(ui: &Rc<Ui>, source_id: Option<Uuid>) {
         Ok(false) => {}
         Err(error) => eprintln!("yeet: drag failed: {error}"),
     }
-    ui.refresh();
-    ui.hide_after_removal();
+}
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Default)]
+struct ActiveDrag {
+    ids: RefCell<Vec<Uuid>>,
+    cancelled: Cell<bool>,
+    mixed: Cell<bool>,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl ActiveDrag {
+    fn begin(&self, items: &[&ShelfItem]) {
+        self.cancelled.set(false);
+        self.mixed.set(mixed_files(items));
+        *self.ids.borrow_mut() = items.iter().map(|item| item.id).collect();
+    }
+
+    fn preview(&self, ui: &Ui, drag: &gdk::Drag) {
+        let ids = self.ids.borrow();
+        let model = ui.model.borrow();
+        let Some(first) = model
+            .items()
+            .iter()
+            .find(|item| Some(&item.id) == ids.first())
+        else {
+            return;
+        };
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.add_css_class("drag-preview");
+        content.append(&item_icon(&first.path));
+        let title = if self.mixed.get() {
+            tr("drag_as_files").to_owned()
+        } else {
+            first.display_name()
+        };
+        let label = gtk::Label::new(Some(&title));
+        label.set_max_width_chars(20);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        content.append(&label);
+        if ids.len() > 1 {
+            let count = gtk::Label::new(Some(&ids.len().to_string()));
+            count.add_css_class("drag-count");
+            content.append(&count);
+        }
+        gtk::DragIcon::for_drag(drag).set_child(Some(&content));
+    }
+
+    fn finish(&self, ui: &Rc<Ui>, drag: &gdk::Drag, delete_data: bool) {
+        let selected_action = drag.selected_action();
+        let selected_effect = if selected_action.contains(gdk::DragAction::MOVE) {
+            DropEffect::Move
+        } else if selected_action.contains(gdk::DragAction::COPY) {
+            DropEffect::Copy
+        } else {
+            DropEffect::None
+        };
+        let completion =
+            DragCompletion::from_backend(self.cancelled.get(), selected_effect, delete_data);
+        let ids = self.ids.take();
+        if completion.accepted() {
+            ui.finish_drop(&ids.into_iter().collect());
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -158,15 +230,18 @@ pub(super) fn add_drag_source(
     let source = gtk::DragSource::builder()
         .actions(gdk::DragAction::COPY)
         .build();
-    let cancelled = Rc::new(Cell::new(false));
-    let active_ids = Rc::new(RefCell::new(Vec::<Uuid>::new()));
+    let active = Rc::new(ActiveDrag::default());
 
     {
         let ui = ui.clone();
-        let cancelled = cancelled.clone();
-        let active_ids = active_ids.clone();
+        let active = active.clone();
         source.connect_prepare(move |source, _, _| {
-            cancelled.set(false);
+            // A new drag takes ownership of XdndSelection. Finish an
+            // unanswered request before GTK reuses this controller.
+            #[cfg(target_os = "linux")]
+            if let Some(previous) = ui.pending_x11_drop.take() {
+                previous.cancel();
+            }
             let unselected = source_id.filter(|id| !ui.selected.borrow().contains(id));
             if let Some(index) = unselected.and_then(|id| ui.item_index(id)) {
                 ui.focus_row(index, false);
@@ -188,72 +263,99 @@ pub(super) fn add_drag_source(
                 DragOffer::CopyOnly => gdk::DragAction::COPY,
                 DragOffer::CopyAndMove => gdk::DragAction::COPY | gdk::DragAction::MOVE,
             });
-            *active_ids.borrow_mut() = items.iter().map(|item| item.id).collect();
-            ui.drag_active.set(true);
+            active.begin(&items);
             Some(drag_content(&items))
         });
     }
     {
-        let cancelled = cancelled.clone();
-        source.connect_drag_cancel(move |_, _, _| {
-            cancelled.set(true);
+        let active = active.clone();
+        let ui = Rc::downgrade(ui);
+        source.connect_drag_cancel(move |_, _, reason| {
+            active.cancelled.set(true);
+            if reason != gdk::DragCancelReason::UserCancelled
+                && active.mixed.get()
+                && let Some(ui) = ui.upgrade()
+            {
+                ui.show_notice(tr("mixed_files"));
+            }
             false
         });
     }
     {
-        let active_ids = active_ids.clone();
+        let active = active.clone();
         let ui = ui.clone();
-        source.connect_drag_begin(move |_, drag| {
-            let ids = active_ids.borrow();
-            let model = ui.model.borrow();
-            let Some(first) = model
-                .items()
-                .iter()
-                .find(|item| Some(&item.id) == ids.first())
-            else {
-                return;
-            };
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            content.add_css_class("drag-preview");
-            content.append(&item_icon(&first.path));
-            let label = gtk::Label::new(Some(&first.display_name()));
-            label.set_max_width_chars(20);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            content.append(&label);
-            if ids.len() > 1 {
-                let count = gtk::Label::new(Some(&ids.len().to_string()));
-                count.add_css_class("drag-count");
-                content.append(&count);
+        source.connect_drag_begin(move |_source, drag| {
+            ui.drag_active.set(true);
+            #[cfg(target_os = "linux")]
+            if crate::platform::shelf_backend() == crate::platform::ShelfBackend::X11 {
+                X11Drop {
+                    source: _source.downgrade(),
+                    active: active.clone(),
+                }
+                .watch(&ui, drag);
             }
-            gtk::DragIcon::for_drag(drag).set_child(Some(&content));
+            active.preview(&ui, drag);
         });
     }
     {
         let ui = ui.clone();
         source.connect_drag_end(move |_, drag, delete_data| {
             ui.drag_active.set(false);
-            let selected_action = drag.selected_action();
-            let selected_effect = if selected_action.contains(gdk::DragAction::MOVE) {
-                DropEffect::Move
-            } else if selected_action.contains(gdk::DragAction::COPY) {
-                DropEffect::Copy
-            } else {
-                DropEffect::None
-            };
-            let completion = DragCompletion::from_backend(
-                cancelled.replace(false),
-                selected_effect,
-                delete_data,
-            );
-            let ids = active_ids.take();
-            if completion.accepted() {
-                ui.finish_drop(&ids.into_iter().collect());
-            }
-            ui.refresh();
-            ui.hide_after_removal();
+            #[cfg(target_os = "linux")]
+            ui.pending_x11_drop.take();
+            active.finish(&ui, drag, delete_data);
         });
     }
     widget.add_controller(source);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct X11Drop {
+    source: glib::WeakRef<gtk::DragSource>,
+    active: Rc<ActiveDrag>,
+}
+
+#[cfg(target_os = "linux")]
+impl X11Drop {
+    // A Wayland target can reject a drop after XWayland accepted the pointer
+    // and never send XdndFinished. Release the preview and edge at mouse-up,
+    // leaving the provider alive for slow readers until we see another drag.
+    fn watch(self, ui: &Rc<Ui>, drag: &gdk::Drag) {
+        let ui = Rc::downgrade(ui);
+        let mixed = self.active.mixed.get();
+        let pending = Cell::new(Some(self));
+        drag.connect_drop_performed(move |drag| {
+            if let Some(surface) = drag.drag_surface() {
+                surface.hide();
+            }
+            if let Some(ui) = ui.upgrade() {
+                ui.drag_active.set(false);
+                ui.pending_x11_drop.replace(pending.take());
+                if mixed {
+                    ui.show_notice(tr("mixed_files"));
+                }
+            }
+        });
+    }
+
+    fn cancel(self) {
+        self.active.cancelled.set(true);
+        if let Some(source) = self.source.upgrade() {
+            source.drag_cancel();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn watch_x11_refusals(ui: &Rc<Ui>) {
+    let weak = Rc::downgrade(ui);
+    crate::platform::watch_legacy_drop_refusals(move || {
+        if let Some(ui) = weak.upgrade()
+            && let Some(pending) = ui.pending_x11_drop.borrow().as_ref()
+        {
+            pending.active.cancelled.set(true);
+        }
+    });
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -263,7 +365,36 @@ struct MimePayload {
 }
 
 pub(super) fn offers_text(item: &ShelfItem) -> bool {
-    item.shortcut_uri().is_some() || snippet_mime_type(item).as_deref() == Some("text/plain")
+    item.shortcut_uri().is_some() || snippet_mime_type(item) == Some("text/plain")
+}
+
+pub(super) fn mixed_files(items: &[&ShelfItem]) -> bool {
+    items.iter().any(|item| offers_text(item)) && items.iter().any(|item| !offers_text(item))
+}
+
+pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> String {
+    let mut pinned = false;
+    let mut text = false;
+    let mut files = false;
+    for item in items {
+        pinned |= item.pinned;
+        if offers_text(item) {
+            text = true;
+        } else {
+            files = true;
+        }
+    }
+    let mut lines = Vec::new();
+    if text && files {
+        lines.push(tr("mixed_files"));
+    }
+    if pinned {
+        lines.push(tr("drag_pinned"));
+    } else if cfg!(target_os = "linux") {
+        lines.push(tr("drag_copy"));
+    }
+    lines.push(tr("drag_result"));
+    lines.join("\n")
 }
 
 /// Offer plain text for a group only when every item is a text selection
@@ -322,7 +453,7 @@ fn clipboard_files(items: &[&ShelfItem]) -> gdk::ContentProvider {
     gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(uris))
 }
 
-pub(super) fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) {
+pub(super) fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
     // Explorer pastes CF_HDROP, which GTK's clipboard does not offer.
     #[cfg(target_os = "windows")]
     let result = {
@@ -334,7 +465,9 @@ pub(super) fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) {
     let result = clipboard.set_content(Some(&clipboard_files(items)));
     if let Err(error) = result {
         eprintln!("yeet: copy failed: {error}");
+        return false;
     }
+    true
 }
 
 pub(super) fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
@@ -367,24 +500,24 @@ fn snippet_drag_payload(item: &ShelfItem) -> std::io::Result<Option<MimePayload>
         return Ok(None);
     };
     Ok(Some(MimePayload {
-        mime_type,
+        mime_type: mime_type.to_owned(),
         bytes: fs::read(&item.path)?,
     }))
 }
 
-fn snippet_mime_type(item: &ShelfItem) -> Option<String> {
+fn snippet_mime_type(item: &ShelfItem) -> Option<&str> {
     if !item.managed {
         return None;
     }
     if item.mime_type.is_some() {
-        return item.mime_type.clone();
+        return item.mime_type.as_deref();
     }
     // Legacy snippets predate the persisted MIME type.
     let extension = item.path.extension()?.to_str()?;
     if extension.eq_ignore_ascii_case("txt") {
-        Some("text/plain".to_owned())
+        Some("text/plain")
     } else if extension.eq_ignore_ascii_case("png") {
-        Some("image/png".to_owned())
+        Some("image/png")
     } else {
         None
     }
@@ -482,6 +615,47 @@ mod tests {
         let ordinary = serde_json::from_value(serde_json::json!({"path":"ordinary.txt"})).unwrap();
         assert!(selection_payload(&[items[0], &ordinary]).unwrap().is_none());
         assert!(selection_payload(&[]).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn text_drag_writes_the_selection_in_every_plain_text_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = yeet::model::ShelfModel::empty(dir.path().join("shelf.json"));
+        let address = "https://example.org/search?q=tea";
+        let note = "Selected text from Firefox\n\n明日の打ち合わせ – café 🍵";
+        model.add_remote_uri(address).unwrap();
+        model.add_text(note).unwrap();
+        let items = model.items().iter().collect::<Vec<_>>();
+        let joined = format!("{note}\n{address}");
+        let context = glib::MainContext::new();
+        for (selection, expected) in [
+            (&items[..1], note),
+            (&items[1..], address),
+            (&items[..], joined.as_str()),
+        ] {
+            let provider = drag_content(selection);
+            let formats = provider.formats();
+            assert_eq!(
+                formats.contains_type(gdk::FileList::static_type()),
+                selection.len() == 1,
+                "single notes and links can still be saved as files"
+            );
+            let text = provider.value(String::static_type()).unwrap();
+            assert_eq!(text.get::<String>().unwrap(), expected);
+            for mime in [
+                "text/plain",
+                "text/plain;charset=utf-8",
+                "text/plain; charset=utf-8",
+            ] {
+                let out = gio::MemoryOutputStream::new_resizable();
+                context
+                    .block_on(provider.write_mime_type_future(mime, &out, glib::Priority::DEFAULT))
+                    .unwrap_or_else(|error| panic!("{mime}: {error}"));
+                out.close(gio::Cancellable::NONE).unwrap();
+                assert_eq!(out.steal_as_bytes().as_ref(), expected.as_bytes(), "{mime}");
+            }
+        }
     }
 
     #[test]

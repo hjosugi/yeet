@@ -18,7 +18,7 @@ const SHELF_MARGIN = 8;
 
 export default class YeetShelfExtension extends Extension {
     enable() {
-        this._pending = new Map();
+        this._tracked = new Map();
         this._focusId = 0;
 
         this._created = global.display.connect('window-created', (_display, window) =>
@@ -50,14 +50,14 @@ export default class YeetShelfExtension extends Extension {
         global.display.disconnect(this._areas);
         if (this._focusId)
             GLib.Source.remove(this._focusId);
-        for (const window of this._pending.keys())
+        for (const window of this._tracked.keys())
             this._untrack(window);
     }
 
     _untrack(window) {
-        for (const id of this._pending.get(window))
+        for (const id of this._tracked.get(window))
             window.disconnect(id);
-        this._pending.delete(window);
+        this._tracked.delete(window);
     }
 
     _isYeet(window) {
@@ -73,7 +73,7 @@ export default class YeetShelfExtension extends Extension {
     // identity or its frame. Wait for both, even for an apparently unrelated
     // window, and forget windows destroyed before their first map.
     _track(window) {
-        if (this._pending.has(window))
+        if (this._tracked.has(window))
             return;
         const previous = global.display.focus_window;
         const shown = window.connect('shown', () => {
@@ -97,7 +97,7 @@ export default class YeetShelfExtension extends Extension {
             }
         });
         const unmanaged = window.connect('unmanaged', () => this._untrack(window));
-        this._pending.set(window, [shown, unmanaged]);
+        this._tracked.set(window, [shown, unmanaged]);
     }
 
     _apply(window) {
@@ -135,6 +135,14 @@ export default class YeetShelfExtension extends Extension {
             }
         }
         this._place(window, edge);
+        // The revealed shelf can grow after the panel or strip settles,
+        // especially with large text. Keep the strip accessible throughout.
+        if (window.get_title() === 'Yeet' && !this._tracked.has(window)) {
+            const resized = window.connect('size-changed', () =>
+                this._place(window, this._preferredEdge()));
+            const unmanaged = window.connect('unmanaged', () => this._untrack(window));
+            this._tracked.set(window, [resized, unmanaged]);
+        }
     }
 
     _place(window, edge) {

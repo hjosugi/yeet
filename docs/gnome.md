@@ -39,7 +39,7 @@ since v0.7.7 includes a separate zip for GNOME Shell 45–51. Install or replace
 it under your own account when you update Yeet.
 
 ```sh
-version=0.7.10
+version=0.7.11
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 archive="yeet-${version}-linux-gnome.shell-extension.zip"
 curl -fLO "$base/$archive"
@@ -66,8 +66,8 @@ switching to XWayland.
 
 ## Quick checks
 
-Use the updated app and extension together. Start with unpinned test
-files on one filesystem.
+Use disposable files on one filesystem. Try the text checks both with
+the updated extension and with it disabled. Restart Yeet after switching.
 
 1. Maximize Files, open the shelf with `yeet --toggle` and click back in
    Files. The shelf should stay above it at the chosen edge. Hide and
@@ -75,7 +75,10 @@ files on one filesystem.
    size and check that the active edge still reaches the top bar.
 2. Select a line such as “明日の予定 – café 🍵” in Firefox on Wayland. Drag
    it to the screen edge, then onto the shelf. Drag the new row into a
-   text box. The whole line should appear exactly once.
+   text box. The whole line should appear exactly once. Click the text
+   box before continuing to type, as focus can stay on the shelf.
+   Drop an image into a plain text box, then reopen the shelf at the edge
+   and drag a text selection again. The image should still be there.
 3. Drag a test folder from the shelf into Files. The original should
    remain, whether the source directory is open or closed. Try a fresh
    folder with Shift held before you start dragging to allow a move.
@@ -94,9 +97,13 @@ files on one filesystem.
    Drag a plain link from the same page. It should still be a link.
    Try another picture without pinning. Leave Yeet running and wait over
    five minutes before saving the draft. Check the attachment still opens.
-6. With several items on the shelf, select just one. Clear the unpinned
-   items and click **Restore to shelf** in the center. Repeat. Dragging the
+6. With several items and no pins, select two. Press Shift+F10, then Esc.
+   Both should stay selected. Select just one, click **Clear unpinned**
+   and click **Restore to shelf** in the center. Repeat. Dragging the
    selected row should still pick up one item. Cancel with Esc.
+7. Pin two items. Turn off **Restore shelf at launch** and restart. Add a new test item
+   to the empty shelf. Turn restore back on. The new item and your old
+   pins should all be there now and after the next restart.
 
 ## Global shortcut
 

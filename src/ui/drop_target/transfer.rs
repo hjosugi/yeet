@@ -1,15 +1,10 @@
 //! Choose a single GTK drop reader before opening a stream. Some sources
 //! advertise several representations but leave the first stream empty.
 
+use crate::ui::plain_text::{PLAIN, PLAIN_TEXT_FORMATS, SPACED_UTF8, UTF8};
 use gio::prelude::*;
 use gtk::gdk;
 
-// Firefox on Wayland can advertise both UTF-8 spellings but send no bytes
-// for the first. Requesting a String from GTK loses the alternatives.
-const UTF8: &str = "text/plain;charset=utf-8";
-const SPACED_UTF8: &str = "text/plain; charset=utf-8";
-const PLAIN: &str = "text/plain";
-const PLAIN_TEXT_FORMATS: [&str; 3] = [UTF8, SPACED_UTF8, PLAIN];
 pub(super) const MOZ_URL: &str = "text/x-moz-url";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,6 +91,8 @@ impl AsyncDrop {
         };
         let accepted = match self {
             AsyncDrop::Text => {
+                // Firefox on Wayland can advertise both UTF-8 spellings but send
+                // no bytes for the first. A GTK String loses the alternatives.
                 let offered = PLAIN_TEXT_FORMATS
                     .into_iter()
                     .filter(|mime| formats.contain_mime_type(mime));

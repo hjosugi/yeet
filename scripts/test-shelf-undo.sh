@@ -58,6 +58,20 @@ printf '[]' > "$work/empty"
 geometry="$(xdotool getwindowgeometry --shell "$window")"
 width="$(sed -n 's/^WIDTH=//p' <<<"$geometry")"
 height="$(sed -n 's/^HEIGHT=//p' <<<"$geometry")"
+# Dismissing a row menu or copying from it must preserve the whole
+# selection. Delete makes the actual selection observable in shelf.json.
+for close in Escape Return; do
+  cycle="menu-$close"
+  xdotool key Home shift+Down shift+F10
+  sleep .3
+  xdotool key "$close"
+  sleep .4
+  xdotool key Delete
+  wait_for_state "$work/empty"
+  xdotool key ctrl+z
+  wait_for_state "$work/original"
+  sleep .2
+done
 # A visible filename tooltip can be queried synchronously when changing
 # the selection count. Exercise that callback before clearing anything.
 xdotool key Home

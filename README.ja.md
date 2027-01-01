@@ -8,8 +8,12 @@ Yeet は Wayland と Windows で、ファイルやフォルダー、選択した
 
 ![2つのファイルを保持したYeetシェルフ](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.10** では、Wayland の Firefox から棚に置いた画像を、PNG のまま
-メールに添付できます。出典を本文に貼るには、画像を右クリックして
+**v0.7.11** では、GNOME Shell 拡張を使っていない場合も、棚から Firefox の
+入力欄に文章やリンクをドラッグできます。画像を受け取れない入力欄に落とした後も、
+棚を開き直して別の場所へ渡せます。
+
+Wayland の Firefox から棚に置いた画像は PNG のままメールに添付できます。
+出典を本文に貼るには、画像を右クリックして
 **出典リンクをコピー** を選びます。保存や送信のときに初めて添付を読み込む
 メールソフトもあります。Yeet を終了したり翌日も作業したりするなら、添付前に
 画像をピン留めしておいてください。文章やリンクを本文に入れるときは、
@@ -31,6 +35,14 @@ Ctrl を押すとコピーします。ピン留めした項目を含む場合は
 復元できるのは起動中の棚の項目だけです。Shift で移動したファイルは、
 先に移動先のアプリで移動を取り消してください。
 
+一覧が長くなったら **次のピンへ** でピン留めした項目を順にたどれます。
+**ピンなし○件を外す** は棚全体が対象です。選択した項目だけを外すには
+**Delete** を押します。
+
+**起動時に棚を復元** をオフにすると、次回は保存済みの棚を残したまま、
+空の一時棚で始められます。終了前にオンに戻すと両方の項目がまとまります。
+オフのまま終了すると、一時棚の項目はピン留めしたものも含めて消えます。
+
 GNOME で棚を画面端の最前面に保つには、アプリと併せて
 [GNOME Shell 拡張](docs/gnome.md#the-gnome-shell-extension)を更新してください。
 各環境での確認状況は[検証表](docs/compositors.md)に記載しています。
@@ -40,7 +52,8 @@ GNOME で棚を画面端の最前面に保つには、アプリと併せて
 1. Files を最大化し、`yeet --toggle` で棚を開きます。Files に戻っても棚が
    画面端の手前に残ることを確認します。
 2. Firefox で日本語を選択し、画面端から棚へドラッグします。棚から入力欄へ
-   ドラッグして、選んだ文章が一度だけ入ることを確認します。
+   ドラッグして、選んだ文章が一度だけ入ることを確認します。続けて入力するときは
+   入力欄をクリックしてください。ウィンドウによっては棚にフォーカスが残ります。
 3. 同じディスクにテスト用フォルダーを2つ用意し、棚から別の場所へドラッグします。
    通常は元が残り、Shift を押して始めると Files で移動できます。
    途中で Esc を押すと元も棚の項目も残ります。
@@ -143,11 +156,12 @@ managerもGTKも通知しないため、位置は見に行くしか知る方法�
 - file、folder、URI list、text、imageをdropできます。local pathを正規化し、browser
   由来のHTTP(S) URIは明示的なshortcutとして保持し、未対応・利用不能なURIは
   壊れたitemとして黙って追加せず報告します。
-- accepted dropでのみ未pin itemを削除し、Esc、無効なdrop先、cancelでは保持します。
-  pin itemを含むdragはcopyのみを提示し、moveで保存済みitemを壊しません。
+- 相手が受け取ると、渡した項目のうちピン留めしていないものが棚から外れます。
+  Esc で中止したり、受け取れない場所に落としたりした場合は棚に残ります。
 - 文章・URL・画像はドラッグや Ctrl+C で中身をほかのアプリに渡せます。Linux で
   文章やリンクだけを複数選んでドラッグすると、棚の順に改行でつながります。
-  Files では1つのテキストファイルとして保存されます。通常のファイルは個別に渡します。
+  Files では1つのテキストファイルとして保存されます。画像やファイルを一緒に
+  選ぶと、文章やリンクも含めて個別のファイルとして渡します。
 - Linux StatusNotifierとWindows native notification-areaのtray menuから、表示、
   clipboard取込、clear、settings、終了を操作できます。
 - Windowsのtray iconはitem数をtooltipへ表示し、左clickでshelfを切り替えます。
@@ -202,9 +216,9 @@ AppImageはGTK 4のruntimeを同梱しているため、他に何もインスト
 どのディストリビューションでも動きます。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.10-linux-x86_64.AppImage
-chmod +x yeet-0.7.10-linux-x86_64.AppImage
-./yeet-0.7.10-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.11-linux-x86_64.AppImage
+chmod +x yeet-0.7.11-linux-x86_64.AppImage
+./yeet-0.7.11-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup（インストール・更新・削除）
@@ -213,9 +227,9 @@ chmod +x yeet-0.7.10-linux-x86_64.AppImage
 インストールして、書き込んだファイルを記録します。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.10-linux-x86_64
-chmod +x yeetup-0.7.10-linux-x86_64
-./yeetup-0.7.10-linux-x86_64 install      # sudo不要、~/.local へ
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.11-linux-x86_64
+chmod +x yeetup-0.7.11-linux-x86_64
+./yeetup-0.7.11-linux-x86_64 install      # sudo不要、~/.local へ
 ```
 
 以降は`yeetup update`で最新リリースへ更新、`yeetup status`で状態確認、
@@ -230,7 +244,7 @@ global shortcutは動作しません。
 現在のリリースアーカイブをダウンロードし、`/usr/local` へインストールします。
 
 ```sh
-version=0.7.10
+version=0.7.11
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

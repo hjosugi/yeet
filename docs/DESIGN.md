@@ -279,9 +279,12 @@ forward their command line to the primary instance.
   while Yeet is closed may require adding the file again. Managed snippets
   stay outside this tracking.
 - Persistence: atomically replaced JSON in the platform project data directory
-  (`~/.local/share` semantics on Linux, `%LOCALAPPDATA%` on Windows); items
-  restored on launch; snippet temp files live in an app-owned dir and are
-  garbage-collected when their item is removed.
+  (`~/.local/share` semantics on Linux, `%LOCALAPPDATA%` on Windows).
+  With restore disabled, the next launch uses a temporary shelf and leaves
+  saved items intact. Enabling restore merges both shelves immediately.
+  If saving fails, the temporary items remain available for another attempt.
+  On normal quit, Yeet removes temporary snippets and preserves saved ones.
+  Pinning a temporary item does not extend its lifetime past quit.
 - Settings: atomically serialized Rust settings plus a GTK dialog. Keys:
   screen edge, strip size, disabled outputs, autostart, theme, language,
   reduced motion, restore-on-launch and auto-hide (default **on**).

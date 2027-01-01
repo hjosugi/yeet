@@ -8,8 +8,12 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.10** keeps pictures dragged from Firefox on Wayland as PNG files.
-Drag the picture into a draft to attach it. To paste its source into the
+**v0.7.11** lets you drag text and links back into Firefox on GNOME
+even with the Shell extension off. If a text box refuses an image, you
+can reopen the shelf and try a different destination.
+
+Yeet keeps pictures dragged from Firefox on Wayland as PNG files.
+Drag a picture into a draft to attach it. To paste its source into the
 message, right-click the picture and choose **Copy source link** before
 dragging. Some mail apps read attachments only when saving or sending.
 Pin the picture first if you might quit Yeet or resume tomorrow.
@@ -28,6 +32,15 @@ Removed something by mistake, or cancelled a conflict dialog in Files?
 Click **Undo** on the shelf. If it hid, click the screen edge or run `yeet --toggle` and
 press **Ctrl+Z** within five minutes. Keep Yeet running until then. If you
 used Shift to move the original, undo that move in the destination app first.
+
+When the list scrolls, **Next pin** jumps between pinned items. **Clear
+unpinned** shows how many items it will remove across the entire shelf.
+To remove just the selected rows, press **Delete**.
+
+Turning off **Restore shelf at launch** starts a temporary shelf next time.
+Yeet keeps your saved shelf intact. Turn the setting back on before
+quitting to combine the two shelves. Otherwise, temporary items expire
+on quit, including pins.
 
 On GNOME, [update the optional Shell extension](docs/gnome.md#the-gnome-shell-extension)
 as well as the app to keep the shelf above other windows at the screen edge.
@@ -181,9 +194,10 @@ last sample and stops the timer.
   item are copy-only, so a move cannot invalidate a saved shelf entry.
 - Drag a snippet or press Ctrl+C to use its text, URL or image in another
   app. To insert a link or text into a message body, use Ctrl+C and paste.
-  Dragging can attach a file instead. On Linux, a group of text snippets or links is dragged as one
-  selection with a line break between items. Files can save this as a
-  single text document. Ordinary files still travel separately.
+  On Linux, a group of text snippets or links travels as one selection
+  with a line break between items. Files can save this as a single text
+  document. A selection that includes a picture or file travels as
+  separate files.
 - Atomic shelf persistence and single-instance argument forwarding.
 - `yeet FILE...`, `--toggle`, `--clear`, `--hidden` and `--help`.
 - Show while dragging: the shelf reveals itself as soon as a drag starts
@@ -254,9 +268,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.10-linux-x86_64.AppImage
-chmod +x yeet-0.7.10-linux-x86_64.AppImage
-./yeet-0.7.10-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.11-linux-x86_64.AppImage
+chmod +x yeet-0.7.11-linux-x86_64.AppImage
+./yeet-0.7.11-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -265,9 +279,9 @@ chmod +x yeet-0.7.10-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.10-linux-x86_64
-chmod +x yeetup-0.7.10-linux-x86_64
-./yeetup-0.7.10-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.11-linux-x86_64
+chmod +x yeetup-0.7.11-linux-x86_64
+./yeetup-0.7.11-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -282,7 +296,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.10
+version=0.7.11
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

@@ -162,6 +162,7 @@ impl AddReport {
 pub struct ShelfModel {
     items: Vec<ShelfItem>,
     state_path: Option<PathBuf>,
+    temporary: bool,
     transfers: HashMap<PathBuf, Transfer>,
 }
 
@@ -194,6 +195,52 @@ impl RemovedItems {
 }
 
 impl ShelfModel {
+    /// Start empty without replacing the saved shelf on the first edit.
+    /// Snippets still need a private backing path while the app is running.
+    pub fn temporary(state_path: PathBuf) -> Self {
+        Self {
+            temporary: true,
+            ..Self::empty(state_path)
+        }
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.temporary
+    }
+
+    /// Keep both shelves intact until the combined state is safely on disk.
+    /// Existing rows keep their IDs, and new items appear at the top.
+    pub fn resume_saving(&mut self, deduplicate_items: bool) -> io::Result<()> {
+        if !self.temporary {
+            return Ok(());
+        }
+        let path = self.state_path.clone().expect("temporary shelf has a path");
+        let mut saved = Self::load_with_deduplication(path, deduplicate_items)?;
+        let old_count = saved.items.len();
+        saved.items.extend(self.items.iter().cloned());
+        let duplicates = deduplicate_items.then(|| deduplicate(&mut saved.items));
+        saved.items.rotate_left(old_count);
+        ensure_unique_ids(&mut saved.items);
+        saved.save()?;
+
+        self.temporary = false;
+        self.items = saved.items;
+        if let Some(duplicates) = duplicates {
+            self.discard(duplicates);
+        }
+        Ok(())
+    }
+
+    /// Only temporary rows are discarded on normal exit. A saved shelf,
+    /// its snippets and local originals must survive the session.
+    pub fn end_session(&mut self) {
+        if self.temporary {
+            let items = std::mem::take(&mut self.items);
+            self.discard(RemovedItems(items.into_iter().enumerate().collect()));
+        }
+        self.release_transfers(None);
+    }
+
     pub fn empty(state_path: PathBuf) -> Self {
         Self {
             state_path: Some(state_path),
@@ -385,7 +432,6 @@ impl ShelfModel {
     ) -> io::Result<RemovedItems> {
         let previous = std::mem::take(&mut self.items);
         let mut removed = Vec::new();
-        let mut pinned = HashSet::new();
         // Some monitors report only the source of a rename. A destination
         // row that survives deduplication must point to the incoming file.
         let destinations: HashSet<_> = changes.values().flatten().collect();
@@ -407,18 +453,10 @@ impl ShelfModel {
             } else if !item.managed && destinations.contains(&item.path) {
                 item.original = FileIdentity::read(&item.path);
             }
-            if deduplicate_items && !item.managed && item.pinned {
-                pinned.insert(comparison_path(&item.path));
-            }
             self.items.push(item);
         }
         if deduplicate_items {
             deduplicate(&mut self.items);
-            for item in &mut self.items {
-                if !item.managed && pinned.contains(&comparison_path(&item.path)) {
-                    item.pinned = true;
-                }
-            }
         }
         if self.items != previous
             && let Err(error) = self.save()
@@ -851,6 +889,9 @@ impl ShelfModel {
     }
 
     fn save(&self) -> io::Result<()> {
+        if self.temporary {
+            return Ok(());
+        }
         let Some(path) = &self.state_path else {
             return Ok(());
         };
@@ -971,15 +1012,30 @@ fn comparison_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-fn deduplicate(items: &mut Vec<ShelfItem>) {
-    let mut known = HashSet::new();
-    items.retain(|item| {
-        let identity = item
-            .shortcut_uri()
-            .map(|uri| format!("uri:{uri}"))
-            .unwrap_or_else(|| format!("path:{}", comparison_path(&item.path).display()));
-        known.insert(identity)
-    });
+/// The first row keeps the position and ID, but any duplicate can carry
+/// the pin. Keep paths lossless even when they contain non-UTF-8 bytes.
+fn deduplicate(items: &mut Vec<ShelfItem>) -> RemovedItems {
+    #[derive(Eq, Hash, PartialEq)]
+    enum Key {
+        Link(String),
+        Path(PathBuf),
+    }
+    let mut first = HashMap::<Key, usize>::new();
+    let mut removed = Vec::new();
+    for (index, item) in std::mem::take(items).into_iter().enumerate() {
+        let key = match item.shortcut_uri() {
+            Some(uri) => Key::Link(uri.to_owned()),
+            None => Key::Path(comparison_path(&item.path)),
+        };
+        if let Some(&old) = first.get(&key) {
+            items[old].pinned |= item.pinned;
+            removed.push((index, item));
+        } else {
+            first.insert(key, items.len());
+            items.push(item);
+        }
+    }
+    RemovedItems(removed)
 }
 
 fn ensure_unique_ids(items: &mut [ShelfItem]) {
@@ -994,6 +1050,121 @@ fn ensure_unique_ids(items: &mut [ShelfItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn working_without_restore_does_not_overwrite_saved_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let mut stored = ShelfModel::empty(state.clone());
+        stored.add_text("以前の引用").unwrap();
+        stored.toggle_pinned(0).unwrap();
+        let before = fs::read(&state).unwrap();
+
+        let mut fresh = ShelfModel::temporary(state.clone());
+        fresh.add_remote_uri("https://example.org/new").unwrap();
+        fresh.toggle_pinned(0).unwrap();
+        let new_link = fresh.items()[0].clone();
+        assert_eq!(fs::read(&state).unwrap(), before);
+        assert_eq!(
+            ShelfModel::load(state.clone()).unwrap().items(),
+            stored.items()
+        );
+
+        let blocker = dir.path().join("shelf.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        assert!(fresh.resume_saving(true).is_err());
+        assert!(fresh.is_temporary());
+        assert_eq!(fresh.items(), std::slice::from_ref(&new_link));
+        assert_eq!(fs::read(&state).unwrap(), before);
+        fs::remove_dir(blocker).unwrap();
+        fresh.resume_saving(true).unwrap();
+        fresh.resume_saving(true).unwrap();
+        assert!(!fresh.is_temporary());
+        assert_eq!(fresh.items(), [new_link, stored.items()[0].clone()]);
+        fresh.end_session();
+        assert_eq!(ShelfModel::load(state).unwrap().items(), fresh.items());
+    }
+
+    #[test]
+    fn resuming_keeps_pins_and_only_discards_redundant_shortcuts_after_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let url = "https://example.org/";
+        let file = dir.path().join("original");
+        fs::write(&file, "original").unwrap();
+        let mut saved = ShelfModel::empty(state.clone());
+        saved.add_paths([file.clone()]).unwrap();
+        saved.toggle_pinned(0).unwrap();
+        saved.add_remote_uri(url).unwrap();
+        let mut fresh = ShelfModel::temporary(state.clone());
+        fresh.add_paths([file.clone()]).unwrap();
+        fresh.add_remote_uri(url).unwrap();
+        fresh.toggle_pinned(0).unwrap();
+        let link = fresh.items()[0].clone();
+        let batch = fresh.hold_transfers(&HashSet::from([link.id])).unwrap();
+        fresh.resume_saving(true).unwrap();
+        assert_eq!(fresh.items().len(), 2);
+        assert!(fresh.items().iter().all(|item| item.pinned));
+        assert_eq!(fresh.items()[0].id, saved.items()[0].id);
+        assert!(link.path.exists());
+        fresh.release_transfers(Some(batch));
+        assert!(!link.path.exists());
+        assert!(saved.items()[0].path.exists());
+        assert_eq!(
+            ShelfModel::load(state.clone()).unwrap().items(),
+            fresh.items()
+        );
+
+        let mut duplicates = ShelfModel::temporary(state.clone());
+        duplicates.add_paths([file]).unwrap();
+        duplicates.add_remote_uri(url).unwrap();
+        duplicates.resume_saving(false).unwrap();
+        assert_eq!(duplicates.items().len(), 4);
+        assert_eq!(
+            ShelfModel::load_with_deduplication(state, false)
+                .unwrap()
+                .items(),
+            duplicates.items()
+        );
+    }
+
+    #[test]
+    fn failed_restore_and_temporary_exit_leave_saved_data_and_originals_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        fs::write(&state, "unreadable shelf").unwrap();
+        let file = dir.path().join("keep");
+        fs::write(&file, "keep").unwrap();
+        let mut fresh = ShelfModel::temporary(state.clone());
+        fresh.add_paths([file.clone()]).unwrap();
+        fresh.add_text("temporary note").unwrap();
+        fresh.toggle_pinned(0).unwrap();
+        let note = fresh.items()[0].clone();
+        fresh.hold_transfers(&HashSet::from([note.id]));
+        assert!(fresh.resume_saving(true).is_err());
+        assert!(note.path.exists());
+        fresh.end_session();
+        assert!(!note.path.exists());
+        assert_eq!(fs::read_to_string(state).unwrap(), "unreadable shelf");
+        assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restoring_two_distinct_non_utf8_paths_does_not_merge_their_pins() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut model = ShelfModel::in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        for byte in [0xfd, 0xff] {
+            let file = dir.path().join(std::ffi::OsStr::from_bytes(&[byte]));
+            fs::write(&file, [byte]).unwrap();
+            model.add_paths([file]).unwrap();
+        }
+        model.toggle_pinned(0).unwrap();
+        assert!(deduplicate(&mut model.items).is_empty());
+        assert_eq!(model.items().len(), 2);
+        assert!(!model.items()[1].pinned);
+    }
 
     #[test]
     fn pictures_from_one_page_and_a_shortcut_survive_reload_independently() {
