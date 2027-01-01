@@ -1,5 +1,6 @@
 //! Selection feedback and the scope of a drag from the shelf.
 
+use super::drag_source::SelectionContent;
 use gtk::prelude::*;
 use yeet::i18n::tr;
 
@@ -7,19 +8,21 @@ pub(super) struct ShelfCount {
     pub(super) widget: gtk::Stack,
     total: gtk::Label,
     selected: gtk::Label,
+    as_files: gtk::Label,
 }
 
 impl ShelfCount {
     pub(super) fn new() -> Self {
         // The first selection can arrive halfway through the slide.
-        // Measure both translated headings in the current font before
+        // Measure all translated headings in the current font before
         // opening the shelf. A character count can underestimate either.
         let widget = gtk::Stack::new();
         widget.set_hexpand(true);
         widget.set_accessible_role(gtk::AccessibleRole::Status);
         let total = gtk::Label::new(None);
         let selected = gtk::Label::new(None);
-        for label in [&total, &selected] {
+        let as_files = gtk::Label::new(None);
+        for label in [&total, &selected, &as_files] {
             label.set_xalign(0.0);
             label.set_justify(gtk::Justification::Center);
             widget.add_child(label);
@@ -28,10 +31,11 @@ impl ShelfCount {
             widget,
             total,
             selected,
+            as_files,
         }
     }
 
-    pub(super) fn update(&self, count: usize, total: usize, hint: Option<&str>) {
+    pub(super) fn update(&self, count: usize, total: usize, content: &SelectionContent) {
         self.total
             .set_text(&tr("shelf_total").replace("{count}", &total.to_string()));
         let mut description = if count == 0 {
@@ -41,7 +45,7 @@ impl ShelfCount {
                 .replace("{selected}", &count.to_string())
                 .replace("{total}", &total.to_string())
         };
-        if let Some(hint) = hint {
+        if let Some(hint) = content.hint() {
             description.push('\n');
             description.push_str(hint);
         }
@@ -54,8 +58,12 @@ impl ShelfCount {
             .update_property(&[gtk::accessible::Property::Label(&description)]);
         self.selected
             .set_text(&tr("shelf_selected").replace("{count}", &count.to_string()));
+        self.as_files
+            .set_text(&tr("shelf_selected_files").replace("{count}", &count.to_string()));
         self.widget.set_visible_child(if count == 0 {
             &self.total
+        } else if content.mixed_files() {
+            &self.as_files
         } else {
             &self.selected
         });

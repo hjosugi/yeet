@@ -22,7 +22,10 @@ Windows and Linux, including the Nix and AppImage builds.
 
 With the shelf in focus, press **Ctrl+V** to add what you copied.
 To paste into a message, select only text and links on the shelf and
-press **Ctrl+C**. Selecting a file as well copies the group as files.
+press **Ctrl+C**. Yeet copies the selected rows from top to bottom,
+one per line. Selecting a file as well copies the group as files.
+Drag a selected row to send just the selection. The handle at the top
+sends the entire shelf.
 
 On GNOME you can drag text and links back into Firefox even with the
 Shell extension off. When Firefox provides a link title, the shelf shows it

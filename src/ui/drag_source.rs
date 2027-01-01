@@ -389,69 +389,99 @@ pub(super) fn offers_text(item: &ShelfItem) -> bool {
 pub(super) struct TextCopy {
     pub(super) action: &'static str,
     result: &'static str,
+    hint: &'static str,
 }
 
-// Use the same description before and after copying. A picture with
-// attribution is still a picture, even when its source is also selected.
-pub(super) fn text_copy<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Option<TextCopy> {
-    let mut text = false;
-    let mut links = 0;
-    for item in items {
+// The menu, count and drag hints must describe the same payload. An
+// image with attribution still counts as a file, even next to its link.
+#[derive(Default)]
+pub(super) struct SelectionContent {
+    passages: usize,
+    links: usize,
+    files: bool,
+}
+
+impl SelectionContent {
+    pub(super) fn include(&mut self, item: &ShelfItem) {
         if item.shortcut_uri().is_some() {
-            links += 1;
+            self.links += 1;
         } else if offers_text(item) {
-            text = true;
+            self.passages += 1;
         } else {
-            return None;
+            self.files = true;
         }
     }
-    let (action, result) = match (text, links) {
-        (false, 0) => return None,
-        (false, 1) => ("copy_link", "link_copied"),
-        (false, _) => ("copy_links", "links_copied"),
-        (true, 0) => ("copy_text", "text_copied"),
-        (true, _) => ("copy_text_links", "text_links_copied"),
-    };
-    Some(TextCopy {
-        action: tr(action),
-        result: tr(result),
-    })
+
+    pub(super) fn mixed_files(&self) -> bool {
+        self.files && (self.passages > 0 || self.links > 0)
+    }
+
+    pub(super) fn hint(&self) -> Option<&'static str> {
+        if self.mixed_files() {
+            Some(tr("mixed_files"))
+        } else {
+            self.text_copy().map(|copy| copy.hint)
+        }
+    }
+
+    fn text_copy(&self) -> Option<TextCopy> {
+        if self.files {
+            return None;
+        }
+        let (action, result, hint) = match (self.passages, self.links) {
+            (0, 0) => return None,
+            (0, 1) => ("copy_link", "link_copied", "copy_link_hint"),
+            (0, _) => ("copy_links", "links_copied", "copy_links"),
+            (1, 0) => ("copy_text", "text_copied", "copy_passage_hint"),
+            (_, 0) => ("copy_passages", "text_copied", "copy_passages"),
+            _ => ("copy_text_links", "text_links_copied", "copy_to_body"),
+        };
+        Some(TextCopy {
+            action: tr(action),
+            result: tr(result),
+            hint: tr(hint),
+        })
+    }
+}
+
+impl<'a> FromIterator<&'a ShelfItem> for SelectionContent {
+    fn from_iter<I: IntoIterator<Item = &'a ShelfItem>>(items: I) -> Self {
+        let mut selection = Self::default();
+        for item in items {
+            selection.include(item);
+        }
+        selection
+    }
+}
+
+pub(super) fn text_copy<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Option<TextCopy> {
+    items.collect::<SelectionContent>().text_copy()
 }
 
 fn mixed_files(items: &[&ShelfItem]) -> bool {
-    items.iter().any(|item| offers_text(item)) && items.iter().any(|item| !offers_text(item))
-}
-
-pub(super) fn selection_hint(items: &[&ShelfItem]) -> Option<&'static str> {
-    if mixed_files(items) {
-        Some(tr("mixed_files"))
-    } else if items.iter().any(|item| item.shortcut_uri().is_some()) {
-        Some(tr("copy_to_body"))
-    } else {
-        None
-    }
+    items
+        .iter()
+        .copied()
+        .collect::<SelectionContent>()
+        .mixed_files()
 }
 
 pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> String {
     let mut pinned = false;
-    let mut text = false;
-    let mut files = false;
+    let mut content = SelectionContent::default();
     let mut paths_only = true;
     for item in items {
         pinned |= item.pinned;
         paths_only &= !item.managed;
-        if offers_text(item) {
-            text = true;
-        } else {
-            files = true;
-        }
+        content.include(item);
     }
     let mut lines = Vec::new();
-    if text && files {
+    if content.mixed_files() {
         lines.push(tr("drag_as_files"));
-    } else if text {
-        lines.push(tr("copy_to_body"));
-    } else if paths_only && files {
+    } else if let Some(hint) = content.hint() {
+        lines.push(hint);
+        lines.push(tr("drag_attachment_hint"));
+    } else if paths_only && content.files {
         lines.push(tr("copy_path_hint"));
     }
     if pinned {
@@ -734,6 +764,16 @@ mod tests {
             "最初\nhttps://example.org/\nsecond\n  café 🍵".as_bytes()
         );
         let ordinary = serde_json::from_value(serde_json::json!({"path":"ordinary.txt"})).unwrap();
+        let selection_hint =
+            |rows: &[&ShelfItem]| rows.iter().copied().collect::<SelectionContent>().hint();
+        assert_eq!(selection_hint(&items[..1]), Some(tr("copy_passage_hint")));
+        assert_eq!(selection_hint(&items[1..2]), Some(tr("copy_link_hint")));
+        let passages = [items[0], items[2]];
+        assert_eq!(selection_hint(&passages), Some(tr("copy_passages")));
+        assert_eq!(
+            text_copy(passages.into_iter()).unwrap().action,
+            tr("copy_passages")
+        );
         assert_eq!(selection_hint(&items), Some(tr("copy_to_body")));
         assert_eq!(
             selection_hint(&[items[1], &ordinary]),

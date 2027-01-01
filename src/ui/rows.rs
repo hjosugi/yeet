@@ -1,7 +1,7 @@
 //! Shelf rows and their per-item actions. Callbacks use the stable item
 //! identity even if a later drop inserts a new row before this one.
 
-use super::drag_source::{drag_hint, offers_text, text_copy};
+use super::drag_source::{SelectionContent, drag_hint, offers_text, text_copy};
 use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
@@ -362,9 +362,9 @@ impl Ui {
             item.path.display().to_string()
         };
         let id = item.id;
-        let text = offers_text(item);
-        let tooltip = if text {
-            format!("{detail}\n{}", tr("copy_to_body"))
+        let single_hint = std::iter::once(item).collect::<SelectionContent>().hint();
+        let tooltip = if let Some(hint) = single_hint {
+            format!("{detail}\n{hint}")
         } else {
             detail.clone()
         };
@@ -373,22 +373,21 @@ impl Ui {
             if !path.exists() {
                 return format!("{detail}\n{}", tr("missing_file"));
             }
-            if !text {
+            let Some(mut hint) = single_hint else {
                 return detail.clone();
-            }
+            };
             let selected = ui.selected.borrow();
-            let with_files = selected.contains(&id)
-                && ui
+            if selected.len() > 1 && selected.contains(&id) {
+                hint = ui
                     .model
                     .borrow()
                     .items()
                     .iter()
-                    .any(|other| selected.contains(&other.id) && !offers_text(other));
-            let hint = tr(if with_files {
-                "mixed_files"
-            } else {
-                "copy_to_body"
-            });
+                    .filter(|other| selected.contains(&other.id))
+                    .collect::<SelectionContent>()
+                    .hint()
+                    .unwrap_or(hint);
+            }
             if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
                 return format!("{excerpt}\n{hint}");
             }

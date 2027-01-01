@@ -873,22 +873,21 @@ impl Ui {
         // row's tooltip, which reads the selection to describe pinned drags.
         // Finish updating the IDs before calling back into GTK.
         let rows = self.list.selected_rows();
-        let (count, total, hint) = {
+        let (count, total, content) = {
             let model = self.model.borrow();
             let mut selected = self.selected.borrow_mut();
             selected.clear();
-            let items: Vec<_> = rows
+            let mut content = drag_source::SelectionContent::default();
+            for item in rows
                 .iter()
                 .filter_map(|row| model.items().get(row.index() as usize))
-                .collect();
-            selected.extend(items.iter().map(|item| item.id));
-            (
-                selected.len(),
-                model.items().len(),
-                drag_source::selection_hint(&items),
-            )
+            {
+                selected.insert(item.id);
+                content.include(item);
+            }
+            (selected.len(), model.items().len(), content)
         };
-        self.count.update(count, total, hint);
+        self.count.update(count, total, &content);
         update_selection_accessibility(&self.list);
     }
 
@@ -933,7 +932,10 @@ impl Ui {
             tr("drag_selected_hint"),
             drag_source::drag_hint(items.iter())
         );
-        self.drag_all.set_tooltip_text(Some(&hint));
+        // A full drag description here covers the first rows. The row
+        // icons and the accessible description retain the details.
+        self.drag_all
+            .set_tooltip_text(Some(tr("drag_selected_hint")));
         self.drag_all
             .update_property(&[gtk::accessible::Property::Description(&hint)]);
         if let Some(services) = self.desktop_services.borrow().as_ref() {

@@ -123,6 +123,7 @@ messages! {
         "渡した後はピン留めした項目だけが棚に残ります。",
     ),
     "drag_as_files" => ("Send as files", "ファイルとして渡す"),
+    "drag_attachment_hint" => ("Dragging may attach a file.", "ドラッグすると添付ファイルになる場合があります。"),
     "drag_count" => ("{count} items", "{count}件"),
     "mixed_files" => (
         "Mixed items are shared as files. To paste into a message, select only text and links.",
@@ -142,7 +143,7 @@ messages! {
         "Remove all unpinned items from shelf",
         "ピン留めしていない項目をすべて棚から外す",
     ),
-    "clear_unpinned_count" => ("Clear unpinned\n({count})", "ピンなしを外す\n({count}件)"),
+    "clear_unpinned_count" => ("Clear unpinned\n(all {count})", "ピンなしを外す\n(全{count}件)"),
     "restore_items" => ("Restore to shelf (Ctrl+Z, 5 min)", "棚に戻す (Ctrl+Z・5分以内)"),
     "undo_session" => (
         "If the shelf hides, reopen it before pressing Ctrl+Z. Quitting Yeet clears undo history.",
@@ -152,8 +153,8 @@ messages! {
     "undo_previous" => ("Undo earlier", "前の分を戻す"),
     "drag_all" => ("Drag all items", "すべてをドラッグ"),
     "drag_selected_hint" => (
-        "To send only the selected items, drag a selected row.",
-        "選んだ項目だけを渡すには、選択中の行をドラッグします。",
+        "For just the selection, drag a selected row.",
+        "選んだ分だけ渡すには、選択中の行をドラッグします。",
     ),
     "tray_tooltip_one" => ("Yeet — {count} item on the shelf", "Yeet — 棚に{count}件"),
     "tray_tooltip_many" => ("Yeet — {count} items on the shelf", "Yeet — 棚に{count}件"),
@@ -382,8 +383,9 @@ messages! {
     "copy_image" => ("Copy image", "画像をコピー"),
     "copy_text" => ("Copy text", "文章をコピー"),
     "copy_link" => ("Copy URL", "URLをコピー"),
-    "copy_links" => ("Copy URLs", "URLをコピー"),
-    "copy_text_links" => ("Copy text and URLs", "文章とURLをコピー"),
+    "copy_passages" => ("Copy text in shelf order", "上から順に文章をコピー"),
+    "copy_links" => ("Copy URLs in shelf order", "上から順にURLをコピー"),
+    "copy_text_links" => ("Copy text and URLs in shelf order", "上から順に文章とURLをコピー"),
     "copy_source" => ("Copy source link", "出典リンクをコピー"),
     "source_copied" => ("Source link copied", "出典をコピーしました"),
     "source_hint" => (
@@ -406,8 +408,16 @@ messages! {
         "Ctrl+C で選択した文章か表示中の項目をコピーし、Esc でプレビューを閉じます。",
     ),
     "copy_to_body" => (
-        "Ctrl+C copies text and the original URLs of links.\nDragging may attach a file.",
-        "Ctrl+C で文章をコピーします。リンクは元の URL になります。\nドラッグは添付になる場合があります。",
+        "Ctrl+C copies text and original URLs from top to bottom.",
+        "Ctrl+C で上から順に文章と元の URL をコピーします。",
+    ),
+    "copy_passage_hint" => (
+        "Ctrl+C copies the text.",
+        "Ctrl+C で文章をコピーします。",
+    ),
+    "copy_link_hint" => (
+        "Ctrl+C copies the original URL.",
+        "Ctrl+C で元の URL をコピーします。",
     ),
     "copy_path_hint" => (
         "Ctrl+C copies files. Text fields get their paths.",
@@ -416,6 +426,7 @@ messages! {
     "clipboard_shortcut" => ("Press {shortcut} twice", "{shortcut} を2回押す"),
     "selection_count" => ("{selected} of {total} selected", "{total}件中{selected}件を選択中"),
     "shelf_selected" => ("Selected\n{count}", "選択中\n{count}件"),
+    "shelf_selected_files" => ("Selected\n{count} files", "選択中\n{count}ファイル"),
     "shelf_total" => ("Total\n{count}", "合計\n{count}件"),
 }
 
