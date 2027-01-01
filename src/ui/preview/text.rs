@@ -1,5 +1,8 @@
 //! Bounded text previews and shelf excerpts share the same decoder.
 
+#[cfg(target_os = "linux")]
+mod drag;
+
 use crate::ui::{MIN_LIST_HEIGHT, SHELF_HEIGHT, SHELF_WIDTH};
 use gtk::prelude::*;
 use std::fs::File;
@@ -45,6 +48,8 @@ pub(super) fn page(
     let buffer = view.buffer();
     buffer.set_text(&text);
     buffer.place_cursor(&buffer.start_iter());
+    #[cfg(target_os = "linux")]
+    drag::attach(window, &view);
     view.update_property(&[
         gtk::accessible::Property::Label(tr("text_preview")),
         gtk::accessible::Property::ReadOnly(true),

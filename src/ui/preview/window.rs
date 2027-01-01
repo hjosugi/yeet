@@ -121,6 +121,7 @@ impl Preview {
         attribution.set_margin_end(8);
         attribution.set_margin_bottom(8);
         let address = gtk::Label::new(Some(&source));
+        address.add_css_class("preview-source");
         address.set_hexpand(true);
         address.set_selectable(true);
         super::elide_with_tooltip(&address);

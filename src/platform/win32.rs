@@ -487,6 +487,11 @@ fn center_of(monitor: &gdk::Monitor) -> POINT {
     }
 }
 
+pub(super) fn shelf_work_area(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
+    let area = work_area(POINT { x, y })?;
+    Some((area.left, area.top, area.right, area.bottom))
+}
+
 fn work_area(point: POINT) -> Option<RECT> {
     let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
@@ -548,6 +553,21 @@ unsafe extern "system" fn preserve_native_styles(
         }
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// A native move owns the mouse even when it leaves the GTK surface.
+pub fn shelf_grip_held() -> Option<bool> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+
+    // The system reports physical buttons. GTK starts a move with the
+    // primary button, including on a left-handed mouse.
+    let primary = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    Some(unsafe { GetAsyncKeyState(i32::from(primary.0)) } < 0)
 }
 
 /// Where the shelf currently sits, in virtual-screen coordinates.

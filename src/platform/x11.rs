@@ -11,6 +11,10 @@
 //! from GDK's keeps this independent of GDK's own X11 bookkeeping; every call
 //! degrades to a no-op when the connection or the surface is missing.
 
+mod drag;
+
+pub use drag::watch_x11_drops;
+
 use super::ScreenEdge;
 use gtk::gdk;
 use gtk::prelude::*;
@@ -19,7 +23,8 @@ use std::sync::atomic::{AtomicI8, Ordering};
 use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, PropMode, Window,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, KeyButMask,
+    PropMode, QueryPointerReply, Window,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
@@ -98,57 +103,6 @@ fn xid(window: &gtk::Window) -> Option<Window> {
     let surface = window.surface()?;
     let surface = surface.downcast::<gdk4_x11::X11Surface>().ok()?;
     Some(surface.xid() as Window)
-}
-
-// GTK before 4.24 emits dnd-finished even when XdndFinished reports
-// failure. Only protocol v5 defines the success bit. Older targets leave
-// it at zero even on success.
-pub fn watch_legacy_drop_refusals(refused: impl Fn() + 'static) {
-    use gdk4_x11::{X11Display, x11::xlib};
-    if gtk::minor_version() >= 24 {
-        return;
-    }
-    let Some(display) = gdk::Display::default().and_downcast::<X11Display>() else {
-        return;
-    };
-    let Some(finished) = with_session(|s| s.atoms.XdndFinished) else {
-        return;
-    };
-    // SAFETY: GDK owns this XEvent for the duration of the callback. Read
-    // the client_message member only after checking the union discriminant.
-    unsafe {
-        display.connect_xevent(move |_, event| {
-            if let Some(event) = event.as_ref()
-                && event.get_type() == xlib::ClientMessage
-            {
-                let message = &event.client_message;
-                if message.message_type == xlib::Atom::from(finished)
-                    && message.format == 32
-                    && message.data.get_long(1) & 1 == 0
-                    && is_our_v5_drop(message.window as Window, message.data.get_long(0) as Window)
-                {
-                    refused();
-                }
-            }
-            glib::Propagation::Proceed
-        });
-    }
-}
-
-fn is_our_v5_drop(source: Window, target: Window) -> bool {
-    with_session(|s| {
-        let owner = s
-            .connection
-            .get_selection_owner(s.atoms.XdndSelection)
-            .ok()?;
-        let version = s
-            .connection
-            .get_property(false, target, s.atoms.XdndAware, AtomEnum::ATOM, 0, 1)
-            .ok()?;
-        Some(owner.reply().ok()?.owner == source && version.reply().ok()?.value32()?.next()? >= 5)
-    })
-    .flatten()
-    .unwrap_or(false)
 }
 
 /// Write an EWMH atom-list property. Effective only before the window is
@@ -401,17 +355,27 @@ fn current_monitor(window: &gtk::Window) -> Option<gdk::Monitor> {
 /// a native Wayland window that XWayland does not expose as a surface, so
 /// `gdk_device_get_surface_at_position` answers nothing.
 pub fn monitor_at_pointer() -> Option<gdk::Monitor> {
-    let (x, y) = with_session(|session| {
-        let pointer = session
+    let pointer = root_pointer()?;
+    monitor_containing(i32::from(pointer.root_x), i32::from(pointer.root_y))
+}
+
+/// During a window-manager move on XWayland the pointer can leave the
+/// shelf surface while the button is still down. Only the root keeps the
+/// button state for the full gesture.
+pub fn shelf_grip_held() -> Option<bool> {
+    Some(root_pointer()?.mask.contains(KeyButMask::BUTTON1))
+}
+
+fn root_pointer() -> Option<QueryPointerReply> {
+    with_session(|session| {
+        session
             .connection
             .query_pointer(session.root)
             .ok()?
             .reply()
-            .ok()?;
-        Some((i32::from(pointer.root_x), i32::from(pointer.root_y)))
+            .ok()
     })
-    .flatten()?;
-    monitor_containing(x, y)
+    .flatten()
 }
 
 /// The monitor whose device-pixel area contains a root-window point.

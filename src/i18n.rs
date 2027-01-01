@@ -103,8 +103,8 @@ messages! {
     "already_here" => ("Already on the shelf", "すでに棚にあります"),
     "shelf_items" => ("Shelf items", "棚の項目"),
     "shelf_items_help" => (
-        "Use Up, Down, Home or End to navigate. Hold Shift to select multiple items.",
-        "上下・Home・Endキーで移動し、Shiftキーで複数選択できます。",
+        "Use Up, Down, Home or End to navigate. Hold Shift to select multiple items. Ctrl+A selects all. Ctrl+C copies the selection.",
+        "上下・Home・End キーで移動し、Shift キーで複数選択できます。Ctrl+A で全選択、Ctrl+C で選択した項目をコピーします。",
     ),
     "drop_here" => (
         "Drop files, folders, pictures, links or text here",
@@ -123,6 +123,7 @@ messages! {
         "渡した後はピン留めした項目だけが棚に残ります。",
     ),
     "drag_as_files" => ("Send as files", "ファイルとして渡す"),
+    "drag_count" => ("{count} items", "{count}件"),
     "mixed_files" => (
         "Mixed items are shared as files. To paste into a message, select only text and links.",
         "まとめてファイルとして渡します。本文に貼るには文章とリンクだけを選んでください。",
@@ -141,14 +142,14 @@ messages! {
         "Remove all unpinned items from shelf",
         "ピン留めしていない項目をすべて棚から外す",
     ),
-    "clear_unpinned_count" => ("Clear unpinned ({count})", "ピンなし{count}件を外す"),
+    "clear_unpinned_count" => ("Clear unpinned\n({count})", "ピンなしを外す\n({count}件)"),
     "restore_items" => ("Restore to shelf (Ctrl+Z, 5 min)", "棚に戻す (Ctrl+Z・5分以内)"),
     "undo_session" => (
         "If the shelf hides, reopen it before pressing Ctrl+Z. Quitting Yeet clears undo history.",
         "棚が隠れたら、開き直してから Ctrl+Z を押します。Yeet を終了すると元に戻せなくなります。",
     ),
     "undo" => ("Undo", "戻す"),
-    "undo_previous" => ("Undo earlier", "前の操作を戻す"),
+    "undo_previous" => ("Undo earlier", "前の分を戻す"),
     "drag_all" => ("Drag all items", "すべてをドラッグ"),
     "tray_tooltip_one" => ("Yeet — {count} item on the shelf", "Yeet — 棚に{count}件"),
     "tray_tooltip_many" => ("Yeet — {count} items on the shelf", "Yeet — 棚に{count}件"),
@@ -182,7 +183,7 @@ messages! {
         "Click or drag to the right edge to show the shelf.",
         "右端をクリックするか、右端にドラッグすると棚が開きます。",
     ),
-    "capture_clipboard" => ("Capture clipboard", "クリップボードを取り込む"),
+    "capture_clipboard" => ("Paste from clipboard to shelf", "クリップボードから棚に貼り付け"),
     "settings" => ("Settings", "設定"),
     "pin_item" => ("Pin to keep on the shelf after dragging", "ピン留めして、渡した後も棚に残す"),
     "unpin_item" => ("Unpin item", "ピン留めを解除"),
@@ -190,17 +191,37 @@ messages! {
         "Couldn’t save the pin change. Try again.",
         "ピン留めの変更を保存できませんでした。もう一度お試しください。",
     ),
+    "add_failed" => (
+        "Couldn’t save to the shelf. Try adding again.",
+        "棚に保存できません。もう一度追加してください。",
+    ),
+    "remove_failed" => (
+        "Couldn’t remove from the shelf. Try again.",
+        "棚から外せません。もう一度お試しください。",
+    ),
+    "sent_removal_failed" => (
+        "Sent, but still on the shelf. Remove it here if needed.",
+        "相手に渡しましたが、棚に残っています。必要なら棚から外してください。",
+    ),
+    "undo_failed" => (
+        "Couldn’t restore the items. Try Undo again.",
+        "棚に戻せません。もう一度取り消してください。",
+    ),
+    "setting_failed" => (
+        "Couldn’t save the change. Try again.",
+        "変更を保存できませんでした。もう一度お試しください。",
+    ),
     "unpin_result" => (
-        "The item will leave the shelf the next time you drag it out successfully.",
-        "次にドラッグで渡すと、この項目は棚から外れます。",
+        "Pinned. If you unpin this item, the next successful drag removes it from the shelf.",
+        "ピン留め中です。解除すると、次に渡したときに棚から外れます。",
     ),
     "pin_reference" => (
         "Keep the original. Pinning does not save a copy.",
         "コピーは作りません。原本を残してください。",
     ),
     "pin_saved" => (
-        "Pins return when Yeet restores the shelf at launch.",
-        "起動時に棚を復元するとピン留めも戻ります。",
+        "Restoring the shelf at launch brings back all remaining items, including pins.",
+        "起動時に棚を復元すると、ピン留めの有無にかかわらず棚に残した項目がすべて戻ります。",
     ),
     "pin_temporary" => (
         "Pins on this temporary shelf expire when you quit Yeet.",
@@ -218,6 +239,7 @@ messages! {
         "Ctrl+C で画像か選択範囲をコピーできます。",
     ),
     "path_copied" => ("Path copied", "パスをコピーしました"),
+    "link_copied" => ("Link copied", "リンクをコピーしました"),
     "selection_copied" => ("Selection copied", "選択範囲をコピーしました"),
     "copied" => ("Copied", "コピーしました"),
     "remove_one" => ("Remove only this item from the shelf", "この1件だけを棚から外す"),
@@ -242,8 +264,8 @@ messages! {
     "japanese" => ("日本語", "日本語"),
     "summon_on_drag" => ("Show while dragging", "ドラッグ中に自動で表示"),
     "summon_on_drag_hint" => (
-        "Show the shelf as soon as a drag starts. When off, dragging to the screen edge still opens it.",
-        "ドラッグを始めるとすぐに棚を表示します。オフでも画面端までドラッグすると開きます。",
+        "Show the shelf at the chosen edge as soon as a drag starts. When off, drag to that edge to open it.",
+        "ドラッグを始めると、設定した画面端に棚が出ます。オフでもその端までドラッグすると開きます。",
     ),
     "summon_on_drag_unavailable" => (
         "This session cannot report drags that start elsewhere. Drag to the screen edge to reveal the shelf.",
@@ -252,8 +274,8 @@ messages! {
     "hide_when_empty" => ("Hide when empty", "空になったら隠す"),
     "restore_shelf" => ("Restore shelf at launch", "起動時に棚を復元"),
     "restore_shelf_hint" => (
-        "Restore saved items, including pins, the next time Yeet starts. Undo history expires on quit.",
-        "次回の起動時にピン留めを含む保存済みの項目を読み込みます。取り消し履歴は終了時に消えます。",
+        "Restore all items left on the shelf, pinned or not. Undo history expires on quit.",
+        "ピン留めの有無にかかわらず、棚に残した項目をすべて復元します。取り消し履歴は終了時に消えます。",
     ),
     "restore_off" => (
         "Next time, Yeet starts with an empty temporary shelf. Your saved items stay on disk.",
@@ -276,12 +298,28 @@ messages! {
     "start_session" => ("Start with the session", "ログイン時に起動"),
     "edge_width" => ("Shelf activation width (px)", "棚を開く画面端の幅 (px)"),
     "shelf_opacity" => ("Shelf opacity (%)", "棚の不透明度 (%)"),
-    "move_shelf" => ("Drag to move the shelf", "ドラッグして棚を移動"),
+    "move_shelf" => ("Move shelf", "棚を移動"),
+    "move_shelf_hint" => (
+        "Drag the grip or focus it and use the arrow keys.\nThe shortcut reopens the shelf here.\nAutomatic and edge reveals use the chosen edge.",
+        "取っ手をドラッグするか、Tab で選んで矢印キーで移動します。\nショートカットで開くとこの位置に戻ります。\n自動表示や画面端からの呼び出しでは設定した端に出ます。",
+    ),
+    "reopen_saved" => (
+        "Use the shortcut or yeet --toggle to reopen it at the saved position.",
+        "ショートカットか yeet --toggle で、保存した位置に戻せます。",
+    ),
+    "position_save_failed" => (
+        "Couldn’t save the shelf position.",
+        "棚の位置を保存できませんでした。",
+    ),
     "shelf_opacity_hint" => (
         "How opaque the shelf background is. Lower values let the window underneath show through.",
         "棚の背景の不透明度です。小さくすると下のウィンドウが透けます。",
     ),
     "screen_edge" => ("Screen edge", "表示する画面端"),
+    "screen_edge_hint" => (
+        "The shelf appears here during a drag. Changing the edge moves the shelf there now and clears its saved position.",
+        "ドラッグ中に棚が出る側です。変更するとすぐにその端に移動し、手動で決めた位置はリセットされます。",
+    ),
     "left" => ("Left", "左"),
     "right" => ("Right", "右"),
     "disabled_outputs" => ("Disabled outputs", "無効にする出力"),
@@ -313,6 +351,7 @@ messages! {
     "apply" => ("Apply", "適用"),
     "open" => ("Open", "開く"),
     "reveal" => ("Reveal in file manager", "ファイルマネージャーで表示"),
+    "reveal_saved" => ("Show saved file in folder", "保存したファイルの場所を開く"),
     "copy_path" => ("Copy path", "パスをコピー"),
     "copy_failed" => ("Couldn’t copy this item", "この項目をコピーできませんでした"),
     "copy_content" => ("Copy contents", "内容をコピー"),
@@ -331,8 +370,8 @@ messages! {
     "quit" => ("Quit", "終了"),
     "item_pinned" => ("{name}, pinned", "{name}、ピン留め済み"),
     "row_help" => (
-        "Space or Enter opens the item or its preview. Ctrl+C copies it. Delete removes it from the shelf.",
-        "Space または Enter で項目かプレビューを開き、Ctrl+C でコピー、Delete で棚から外します。",
+        "Space or Enter opens this item or its preview. Ctrl+C copies the selection. Delete removes the selection from the shelf.",
+        "Space または Enter で項目かプレビューを開きます。選択した項目を Ctrl+C でコピー、Delete で棚から外します。",
     ),
     "text_preview" => ("Text preview", "文章のプレビュー"),
     "link_preview" => ("Link preview", "リンクのプレビュー"),
@@ -342,8 +381,8 @@ messages! {
         "Ctrl+C で選択した文章か表示中の項目をコピーし、Esc でプレビューを閉じます。",
     ),
     "copy_to_body" => (
-        "Ctrl+C copies text. Dragging may attach a file.",
-        "Ctrl+C で本文をコピー。ドラッグは添付になる場合があります。",
+        "Select only text and links to copy them as text with Ctrl+C. Dragging may attach a file.",
+        "文章とリンクだけを選ぶと Ctrl+C で本文をコピーできます。ドラッグは添付になる場合があります。",
     ),
     "copy_path_hint" => (
         "Ctrl+C copies the path for pasting into text.",
@@ -351,6 +390,8 @@ messages! {
     ),
     "clipboard_shortcut" => ("Press {shortcut} twice", "{shortcut} を2回押す"),
     "selection_count" => ("{selected} of {total} selected", "{total}件中{selected}件を選択中"),
+    "shelf_selected" => ("Selected\n{count}", "選択中\n{count}件"),
+    "shelf_total" => ("Total\n{count}", "合計\n{count}件"),
 }
 
 #[cfg(test)]

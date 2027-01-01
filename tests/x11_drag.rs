@@ -96,9 +96,9 @@ impl Receiver {
             target,
             screen.root,
             10,
-            10,
+            100,
             360,
-            360,
+            96,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
@@ -129,20 +129,31 @@ impl Receiver {
     }
 
     fn visible(&self, window: Window) -> bool {
-        self.conn
-            .get_window_attributes(window)
-            .unwrap()
-            .reply()
-            .unwrap()
-            .map_state
-            == MapState::VIEWABLE
+        match self.conn.get_window_attributes(window).unwrap().reply() {
+            Ok(attributes) => attributes.map_state == MapState::VIEWABLE,
+            // Closing a preview destroys its window. Hiding the shelf
+            // only unmaps it.
+            Err(x11rb::errors::ReplyError::X11Error(error))
+                if error.error_kind == x11rb::protocol::ErrorKind::Window =>
+            {
+                false
+            }
+            Err(error) => panic!("cannot inspect window {window}: {error}"),
+        }
     }
 
     fn drag_from(&self, window: Window, version: u32) -> Window {
-        self.drag_to_receiver(window, version, false).unwrap()
+        self.drag_to_receiver(window, version, (128, 75), false)
+            .unwrap()
     }
 
-    fn drag_to_receiver(&self, window: Window, version: u32, cancel: bool) -> Option<Window> {
+    fn drag_to_receiver(
+        &self,
+        window: Window,
+        version: u32,
+        (x, y): (i32, i32),
+        cancel: bool,
+    ) -> Option<Window> {
         let (conn, atoms, target) = (&self.conn, &self.atoms, self.target);
         conn.change_property32(
             PropMode::REPLACE,
@@ -156,7 +167,7 @@ impl Receiver {
         .unwrap();
         wait_for("shelf to open", || self.visible(window));
         xdo(&format!(
-            "windowfocus --sync {window} sleep 0.4 mousemove --window {window} 128 75"
+            "windowfocus --sync {window} sleep 0.4 mousemove --window {window} {x} {y}"
         ));
         xdo("sleep 0.1 mousedown 1 sleep 0.15");
         for x in [-30, -80, -50] {
@@ -200,11 +211,15 @@ impl Receiver {
     }
 
     fn expect_selection(&self) {
+        self.expect_text(self.atoms.UTF8_STRING, NOTE);
+    }
+
+    fn expect_text(&self, format: Atom, expected: &str) {
         let (conn, atoms, target) = (&self.conn, &self.atoms, self.target);
         conn.convert_selection(
             target,
             atoms.XdndSelection,
-            atoms.UTF8_STRING,
+            format,
             atoms.XdndSelection,
             x11rb::CURRENT_TIME,
         )
@@ -219,7 +234,7 @@ impl Receiver {
                         .unwrap()
                         .reply()
                         .unwrap();
-                    assert_eq!(String::from_utf8(data.value).unwrap(), NOTE);
+                    assert_eq!(String::from_utf8(data.value).unwrap(), expected);
                     return true;
                 }
             }
@@ -249,9 +264,87 @@ impl Receiver {
         });
     }
 
+    fn check_preview_text(&self, window: Window) {
+        xdo(&format!(
+            "windowfocus --sync {window} sleep 0.4 key Home space"
+        ));
+        let id = xdo("search --onlyvisible --sync --name ^Text");
+        let preview: Window = id.trim().parse().unwrap();
+        xdo(&format!(
+            "windowmove {preview} 580 150 windowfocus --sync {preview} sleep 0.4"
+        ));
+        // Exercise the actual text view. Serializing a text buffer can
+        // escape non-ASCII bytes or append a NUL on the way to a browser.
+        for (keys, expected) in [("ctrl+Home shift+End", "Selected text"), ("ctrl+a", NOTE)] {
+            xdo(&format!("key {keys} sleep 0.2"));
+            if expected == NOTE {
+                assert_eq!(self.drag_to_receiver(preview, 5, (68, 71), true), None);
+                assert!(
+                    self.visible(preview),
+                    "Escape closed the preview during a drag"
+                );
+            }
+            let source = self.drag_to_receiver(preview, 5, (68, 71), false).unwrap();
+            for format in [
+                "UTF8_STRING",
+                "text/plain;charset=utf-8",
+                "text/plain",
+                "text/plain; charset=utf-8",
+            ] {
+                let atom = self
+                    .conn
+                    .intern_atom(false, format.as_bytes())
+                    .unwrap()
+                    .reply()
+                    .unwrap()
+                    .atom;
+                self.expect_text(atom, expected);
+            }
+            self.finish(source, true);
+            assert!(self.visible(preview));
+        }
+        xdo(&format!("windowfocus --sync {preview} key Escape"));
+        wait_for("close text preview", || !self.visible(preview));
+    }
+
+    fn check_unused_reveal(&self, window: Window) {
+        // A shelf with a note and a pin may have been put away on purpose.
+        // An unrelated drag should only borrow it for the duration of the drag.
+        xdo(&format!("windowfocus --sync {window} key Escape"));
+        wait_for("populated shelf to hide", || !self.visible(window));
+        for initial in [false, true] {
+            if initial {
+                self.open_at_edge(window);
+            }
+            self.conn
+                .set_selection_owner(self.target, self.atoms.XdndSelection, x11rb::CURRENT_TIME)
+                .unwrap()
+                .check()
+                .unwrap();
+            wait_for("automatic reveal", || self.visible(window));
+            sleep(Duration::from_millis(320));
+            assert!(self.visible(window), "shelf disappeared during drag");
+            self.conn
+                .set_selection_owner(x11rb::NONE, self.atoms.XdndSelection, x11rb::CURRENT_TIME)
+                .unwrap()
+                .check()
+                .unwrap();
+            if initial {
+                sleep(Duration::from_millis(700));
+                assert!(self.visible(window), "a deliberate reveal was undone");
+            } else {
+                wait_for("unused populated shelf to hide", || !self.visible(window));
+            }
+        }
+    }
+
     fn reopen(&self, window: Window) {
         xdo(&format!("windowfocus --sync {window} key Escape"));
         wait_for("shelf to hide", || !self.visible(window));
+        self.open_at_edge(window);
+    }
+
+    fn open_at_edge(&self, window: Window) {
         // Xvfb doesn't have a window manager. Check the constraint
         // Mutter needs to keep the bottom of the strip below its panel
         // on later layouts, then actually use the last row of pixels.
@@ -295,9 +388,31 @@ fn retry_an_unacknowledged_drop() {
     let id = xdo("search --onlyvisible --sync --name ^Yeet$");
     let window: Window = id.trim().parse().unwrap();
 
+    receiver.check_unused_reveal(window);
+    assert_eq!(fs::read(&state).unwrap(), original);
+    receiver.check_preview_text(window);
+    assert_eq!(
+        fs::read(&state).unwrap(),
+        original,
+        "a quotation consumed a row"
+    );
+
+    // Mutter reuses a single Xdnd proxy for different Wayland windows.
+    // The same pointer at y=150 is now 140px into a taller receiver,
+    // beyond the previous receiver's 96px input region.
+    receiver
+        .conn
+        .configure_window(
+            receiver.target,
+            &ConfigureWindowAux::new().y(10).height(360),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+
     // Cancel over a destination that has already offered to accept the
     // text. Neither the handoff nor hiding the shelf should go through.
-    assert_eq!(receiver.drag_to_receiver(window, 5, true), None);
+    assert_eq!(receiver.drag_to_receiver(window, 5, (128, 75), true), None);
     assert!(receiver.visible(window));
     assert_eq!(fs::read(&state).unwrap(), original);
 

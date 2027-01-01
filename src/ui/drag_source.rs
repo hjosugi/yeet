@@ -53,6 +53,27 @@ fn file_list(items: &[&ShelfItem]) -> gdk::ContentProvider {
 }
 
 #[cfg(not(target_os = "windows"))]
+pub(super) fn cancel_drag(drag: &gdk::Drag) {
+    // Cancelling just GtkDragSource leaves the X11 grab alive. GDK must
+    // send Leave so releasing the mouse cannot commit the drop.
+    drag.emit_by_name::<()>("cancel", &[&gdk::DragCancelReason::UserCancelled]);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(super) fn text_content(bytes: &glib::Bytes) -> gdk::ContentProvider {
+    // Avoid deriving UTF8_STRING from a file URI or escaping Unicode in
+    // text/plain. Give previews and shelf rows the same exact text bytes.
+    let mut providers: Vec<_> = plain_text::PLAIN_TEXT_FORMATS
+        .iter()
+        .map(|mime| gdk::ContentProvider::for_bytes(mime, bytes))
+        .collect();
+    if let Ok(text) = std::str::from_utf8(bytes.as_ref()) {
+        providers.push(gdk::ContentProvider::for_value(&text.to_value()));
+    }
+    gdk::ContentProvider::new_union(&providers)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
     let payload = selection_payload(items).ok().flatten();
     let mut providers = Vec::new();
@@ -67,22 +88,19 @@ fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
         && (items.len() == 1 || joined_text)
     {
         let bytes = glib::Bytes::from_owned(payload.bytes);
-        providers.push(gdk::ContentProvider::for_bytes(&payload.mime_type, &bytes));
-        if payload.mime_type.starts_with("text/")
-            && let Ok(text) = std::str::from_utf8(bytes.as_ref())
-        {
-            // If GTK synthesizes UTF8_STRING from the file list on XWayland,
-            // Firefox gets the path of note.txt instead of its contents.
-            if payload.mime_type == plain_text::PLAIN {
-                for mime in [plain_text::UTF8, plain_text::SPACED_UTF8] {
-                    providers.push(gdk::ContentProvider::for_bytes(mime, &bytes));
-                }
+        if payload.mime_type == plain_text::PLAIN {
+            providers.push(text_content(&bytes));
+        } else {
+            providers.push(gdk::ContentProvider::for_bytes(&payload.mime_type, &bytes));
+            if payload.mime_type.starts_with("text/")
+                && let Ok(text) = std::str::from_utf8(bytes.as_ref())
+            {
+                providers.push(gdk::ContentProvider::for_value(&text.to_value()));
+            } else if payload.mime_type.starts_with("image/")
+                && let Ok(texture) = super::image::decode(&bytes)
+            {
+                providers.push(gdk::ContentProvider::for_value(&texture.to_value()));
             }
-            providers.push(gdk::ContentProvider::for_value(&text.to_value()));
-        } else if payload.mime_type.starts_with("image/")
-            && let Ok(texture) = super::image::decode(&bytes)
-        {
-            providers.push(gdk::ContentProvider::for_value(&texture.to_value()));
         }
     }
     gdk::ContentProvider::new_union(&providers)
@@ -196,7 +214,8 @@ impl ActiveDrag {
         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         content.append(&label);
         if ids.len() > 1 {
-            let count = gtk::Label::new(Some(&ids.len().to_string()));
+            let total = tr("drag_count").replace("{count}", &ids.len().to_string());
+            let count = gtk::Label::new(Some(&total));
             count.add_css_class("drag-count");
             content.append(&count);
         }
@@ -349,9 +368,9 @@ impl X11Drop {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn watch_x11_refusals(ui: &Rc<Ui>) {
+pub(super) fn watch_x11_drops(ui: &Rc<Ui>) {
     let weak = Rc::downgrade(ui);
-    crate::platform::watch_legacy_drop_refusals(move || {
+    crate::platform::watch_x11_drops(move || {
         if let Some(ui) = weak.upgrade()
             && let Some(pending) = ui.pending_x11_drop.borrow().as_ref()
         {

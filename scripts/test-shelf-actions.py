@@ -110,13 +110,17 @@ def app_environment(home):
     return env
 
 
+def toggle(home):
+    subprocess.run(
+        [sys.argv[1], "--toggle"], env=app_environment(home), check=True, timeout=20
+    )
+
+
 def check_readded_pin(home, state, file):
     def rows():
         return json.loads(state.read_bytes())
 
-    subprocess.run(
-        [sys.argv[1], "--toggle"], env=app_environment(home), check=True, timeout=20
-    )
+    toggle(home)
     window = opened_window("^Yeet$")
     xdo("sleep", "0.4", "key", "Home")
     assert rows()[0]["path"] == str(file)
@@ -187,14 +191,16 @@ def check_scrolled_actions(home, state):
     assert len(before) == len(reports) + 3
 
     def click(x):
-        xdo("mousemove", "--window", window, x, "128", "click", "1", "sleep", "0.3")
+        # End aligns the list to the bottom. The first report's buttons
+        # center at y=105..116 across GTK 4.14–4.24 with the two-line footer.
+        xdo("mousemove", "--window", window, x, "110", "click", "1", "sleep", "0.3")
 
     # Pin a different revision above the selection, then use the very
     # same pixel again. Scrolling the row to the bottom changes the target.
     click("325")
     pinned = rows()
     changed = [b for a, b in zip(before, pinned) if a != b]
-    assert len(changed) == 1 and changed[0] != pinned[-1]
+    assert len(changed) == 1 and changed[0]["pinned"] and changed[0] != pinned[-1]
     target = changed[0]["id"]
     xdo("key", "ctrl+c")
     expect_clipboard(os.fsencode(changed[0]["path"]))
@@ -219,11 +225,6 @@ def check_scrolled_actions(home, state):
 def check_preview_return(home, app, shelf):
     def visible():
         return set(xdo("search", "--onlyvisible", "--pid", str(app.pid)).splitlines())
-
-    def toggle():
-        subprocess.run(
-            [sys.argv[1], "--toggle"], env=app_environment(home), check=True, timeout=20
-        )
 
     xdo("key", "Home", "mousemove", "--window", shelf, "130", "80")
     base = visible()
@@ -256,11 +257,147 @@ def check_preview_return(home, app, shelf):
     )
     xdo("key", "Home", "space")
     preview = opened_window(r"v3\.webp$")
-    toggle()
+    toggle(home)
     wait_for("preview outlived the shelf", lambda: not {shelf, preview} & visible())
-    toggle()
+    toggle(home)
     opened_window("^Yeet$")
     wait_for("old preview returned with the shelf", lambda: visible() == base)
+
+
+def check_saved_position(home):
+    # Simulate returning from a wider display. Merely showing the shelf
+    # should keep the position chosen on that display.
+    width, _ = map(int, xdo("getdisplaygeometry").split())
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir(parents=True)
+    original = json.dumps({"shelf_position": [width + 90, 60], "auto_hide": False})
+    config.write_text(original)
+
+    def saved():
+        return json.loads(config.read_bytes())["shelf_position"]
+
+    def reopen():
+        time.sleep(0.4)
+        toggle(home)
+        window = opened_window("^Yeet$")
+        time.sleep(0.4)
+        return window
+
+    @contextmanager
+    def grip(window):
+        x = str(geometry(window)["WIDTH"] // 2)
+        xdo("mousemove", "--window", window, x, "15", "mousedown", "1", "sleep", "0.1")
+        try:
+            yield
+        finally:
+            xdo("mouseup", "1")
+
+    app = subprocess.Popen([sys.argv[1], "--toggle"], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        time.sleep(0.8)
+        rect = geometry(window)
+        assert 0 <= rect["X"] <= width - rect["WIDTH"]
+        assert config.read_text() == original, "clamping replaced the saved position"
+        with grip(window):
+            pass
+        time.sleep(0.3)
+        assert config.read_text() == original, "clicking the grip saved a new position"
+        # Stand in for the window manager on Xvfb. Interrupt one move by
+        # hiding the shelf, then try twice without hiding between moves.
+        with grip(window):
+            xdo("windowmove", window, "35", "70", "sleep", "0.35")
+            assert config.read_text() == original, "saved while the grip was still held"
+            toggle(home)
+        window = reopen()
+        assert config.read_text() == original, "hiding mid-move saved a new position"
+        assert geometry(window)["X"] == rect["X"]
+        # Block the atomic write, even when tests run as root. A failed
+        # move must not take effect on the next reveal or poison a retry.
+        blocked = config.with_name("settings.json.tmp")
+        blocked.mkdir()
+        with grip(window):
+            xdo("windowmove", window, "25", "50")
+        time.sleep(0.4)
+        toggle(home)
+        window = reopen()
+        assert config.read_text() == original
+        assert geometry(window)["X"] == rect["X"], "kept the position that failed to save"
+        blocked.rmdir()
+        for x, y in [(35, 70), (60, 45)]:
+            with grip(window):
+                xdo("windowmove", window, str(x), str(y))
+            wait_for("the end of the move was lost", lambda: saved() == [x, y])
+        xdo("windowmove", window, "90", "80", "sleep", "0.8", "key", "Escape")
+        time.sleep(0.4)
+        assert saved() == [60, 45], "a move without the grip replaced the saved position"
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
+def check_failed_writes(home):
+    # Block just the atomic rename destination in this private profile.
+    # Retrying the very same key must act on the original selection or value.
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"language": "english", "summon_on_drag": True}))
+    state = home / "data/yeet/shelf.json"
+    files = [home / name for name in ("first.txt", "second.txt", "third.txt")]
+    for file in files:
+        file.write_text(file.stem)
+    app = subprocess.Popen([sys.argv[1], *files], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        xdo("sleep", "0.5", "key", "Home", "shift+Down")
+        before = state.read_bytes()
+        blocked = state.with_suffix(".json.tmp")
+        blocked.mkdir()
+        xdo("key", "Delete", "sleep", "0.4")
+        assert state.read_bytes() == before
+        blocked.rmdir()
+        xdo("key", "Delete")
+        wait_for("retry did not remove both rows", lambda: len(json.loads(state.read_bytes())) == 1)
+        one = state.read_bytes()
+        blocked.mkdir()
+        xdo("key", "ctrl+z", "sleep", "0.4")
+        assert state.read_bytes() == one
+        blocked.rmdir()
+        xdo("key", "ctrl+z")
+        wait_for("retry did not undo both removals", lambda: state.read_bytes() == before)
+        # The grip is before the list. Only it should consume the arrows
+        # as a move. Failed saves must keep the shelf where it was.
+        start = geometry(window)
+        xdo("key", "Home", "shift+Tab")
+        blocked = config.with_suffix(".json.tmp")
+        blocked.mkdir()
+        xdo("key", "Left", "sleep", "0.4")
+        assert geometry(window)["X"] == start["X"]
+        assert "shelf_position" not in json.loads(config.read_bytes())
+        blocked.rmdir()
+        xdo("key", "Left")
+        moved = [start["X"] - 16, start["Y"]]
+        wait_for("arrow did not move the grip", lambda: geometry(window)["X"] == moved[0])
+        xdo("key", "Tab", "Down", "sleep", "0.3")
+        assert json.loads(config.read_bytes())["shelf_position"] == moved
+        assert geometry(window)["Y"] == moved[1]
+        xdo("sleep", "0.5", "mousemove", "--window", window, "250", "330", "click", "1")
+        opened_window("^Yeet Settings$")
+        blocked = config.with_suffix(".json.tmp")
+        blocked.mkdir()
+        xdo("sleep", "0.4", "key", "space", "sleep", "0.5")
+        assert json.loads(config.read_bytes())["summon_on_drag"]
+        blocked.rmdir()
+        xdo("key", "space")
+        wait_for(
+            "retry did not turn off automatic display",
+            lambda: not json.loads(config.read_bytes())["summon_on_drag"],
+        )
+        assert state.read_bytes() == before
+        assert all(file.read_text() == file.stem for file in files)
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
 
 
 def check_temporary_undo(home):
@@ -288,6 +425,48 @@ def check_temporary_undo(home):
         xdo("sleep", "0.4", "key", "Home", "ctrl+c")
         expect_clipboard(bytes(files[-1]))
         assert not (home / "data/yeet/shelf.json").exists()
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
+def check_paste(home):
+    original = home / "notes.txt"
+    text = "Registration closes tomorrow.\n締切は明日です。🍵".encode()
+    original.write_bytes(text)
+    state = home / "data/yeet/shelf.json"
+    app = subprocess.Popen([sys.argv[1], original], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        xdo("sleep", "0.4", "key", "Home", "space")
+        preview = opened_window(r"notes\.txt$")
+        before = state.read_bytes()
+        xdo("sleep", "0.3", "key", "ctrl+a", "ctrl+c")
+        expect_clipboard(text)
+        # A click in an existing selection is not a drag.
+        xdo("mousemove", "--window", preview, "70", "70", "click", "1", "key", "ctrl+c")
+        expect_clipboard(bytes(original))
+        xdo("key", "ctrl+a", "ctrl+c")
+        expect_clipboard(text)
+        xdo("key", "ctrl+v", "sleep", "0.2")
+        close_preview(window)
+        xdo("key", "ctrl+shift+v", "sleep", "0.2")
+        assert state.read_bytes() == before, "unexpected capture outside shelf Ctrl+V"
+        blocked = state.with_suffix(".json.tmp")
+        blocked.mkdir()
+        xdo("key", "ctrl+v", "sleep", "0.5")
+        assert state.read_bytes() == before
+        assert not list((state.parent / "snippets").iterdir())
+        blocked.rmdir()
+        xdo("key", "ctrl+v")
+        wait_for("shelf paste", lambda: len(json.loads(state.read_bytes())) == 2)
+        snippet, file = json.loads(state.read_bytes())
+        assert file["path"] == str(original) and snippet["managed"]
+        assert original.read_bytes() == Path(snippet["path"]).read_bytes() == text
+        xdo("sleep", "0.3", "key", "ctrl+a", "ctrl+c")
+        uris = [Path(item["path"]).as_uri().encode() for item in (snippet, file)]
+        wait_for("mixed selection", lambda: clipboard("text/uri-list").splitlines() == uris)
+        assert not clipboard(), "mixed selection exposed private paths as text"
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -323,7 +502,11 @@ def check_image_with_source(home):
 
         xdo("key", "ctrl+c")
         wait_for("Ctrl+C copied the attribution instead of the picture", copied_image)
-        xdo("key", "Tab", "Tab", "space")
+        # Alternate between a selection, the complete address and the
+        # picture before the previous success message would have expired.
+        xdo("key", "Tab", "ctrl+End", "shift+Left", "shift+Left", "shift+Left", "ctrl+c")
+        expect_clipboard(b"n=4")
+        xdo("key", "Tab", "space")
         expect_clipboard(source.encode())
         xdo("key", "ctrl+c")
         wait_for("could not copy the picture again", copied_image)
@@ -471,6 +654,12 @@ if __name__ == "__main__":
     with TemporaryDirectory() as directory, file_manager():
         check_image_with_source(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
+        check_paste(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
         check_temporary_undo(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_folder(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_saved_position(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_failed_writes(Path(directory))

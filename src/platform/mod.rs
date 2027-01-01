@@ -21,7 +21,7 @@ pub mod win32_dnd;
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
-pub use x11::watch_legacy_drop_refusals;
+pub use x11::watch_x11_drops;
 #[cfg(target_os = "linux")]
 mod xdnd;
 
@@ -496,6 +496,17 @@ pub fn supports_manual_placement() -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+pub use x11::shelf_grip_held;
+
+#[cfg(target_os = "windows")]
+pub use win32::shelf_grip_held;
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
+pub fn shelf_grip_held() -> Option<bool> {
+    None
+}
+
 /// The shelf's current on-screen position in device pixels.
 #[cfg(target_os = "linux")]
 pub fn current_shelf_position(window: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
@@ -516,6 +527,35 @@ pub fn current_shelf_position(window: &gtk::ApplicationWindow) -> Option<(i32, i
 #[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 pub fn current_shelf_position(_window: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
     None
+}
+
+/// Keyboard moves stay on the current display. Save the reachable point,
+/// never coordinates beyond a work area or on a disconnected display.
+pub fn shifted_shelf_position(
+    window: &gtk::ApplicationWindow,
+    dx: i32,
+    dy: i32,
+) -> Option<[i32; 2]> {
+    use gtk::prelude::*;
+    let (x, y) = current_shelf_position(window)?;
+    let surface = window.surface()?;
+    let scale = surface.scale_factor().max(1);
+    #[cfg(target_os = "windows")]
+    let (left, top, right, bottom) = win32::shelf_work_area(x, y)?;
+    #[cfg(not(target_os = "windows"))]
+    let (left, top, right, bottom) = {
+        let monitor = surface.display().monitor_at_surface(&surface)?;
+        let area = monitor.geometry();
+        (
+            area.x() * scale,
+            area.y() * scale,
+            (area.x() + area.width()) * scale,
+            (area.y() + area.height()) * scale,
+        )
+    };
+    let nx = (x + dx * scale).clamp(left, (right - surface.width() * scale).max(left));
+    let ny = (y + dy * scale).clamp(top, (bottom - surface.height() * scale).max(top));
+    ((nx, ny) != (x, y)).then_some([nx, ny])
 }
 
 #[cfg(target_os = "linux")]

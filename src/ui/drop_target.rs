@@ -15,6 +15,15 @@ use transfer::async_drop;
 use yeet::model::{AddReport, ShelfModel};
 use yeet::uri::{is_file_uri, is_web_uri};
 
+/// Only an unsupported representation may fall back to another clipboard
+/// format. A write failure must neither accept a drag nor retry it as text.
+#[derive(PartialEq, Eq)]
+pub(super) enum Receipt {
+    Accepted,
+    Unsupported,
+    Failed,
+}
+
 /// GTK's Win32 drop target cannot read `CF_HDROP` or plain text, so the shelf
 /// and the edge strips register Yeet's own.
 #[cfg(target_os = "windows")]
@@ -81,7 +90,7 @@ pub(super) fn receive_incoming(
     ui: &Rc<Ui>,
     incoming: crate::platform::win32_dnd::Incoming,
     monitor: Option<&gdk::Monitor>,
-) -> bool {
+) -> Receipt {
     use crate::platform::win32_dnd::Incoming;
 
     let payload = match incoming {
@@ -103,7 +112,7 @@ pub(super) fn receive_incoming(
                 Ok(texture) => receive_drop(ui, &texture.to_value(), monitor),
                 Err(error) => {
                     eprintln!("yeet: image drop failed: {error}");
-                    false
+                    Receipt::Unsupported
                 }
             };
         }
@@ -114,19 +123,12 @@ pub(super) fn receive_incoming(
 }
 
 #[cfg(target_os = "windows")]
-fn receive_copies(ui: &Rc<Ui>, staged: Vec<PathBuf>, monitor: Option<&gdk::Monitor>) -> bool {
-    let mut report = AddReport::default();
-    let mut result = Ok(());
-    for path in &staged {
-        match ui.model.borrow_mut().add_managed_copy(path) {
-            Ok(added) => report.merge(added),
-            Err(error) => result = Err(error),
-        }
-    }
+fn receive_copies(ui: &Rc<Ui>, staged: Vec<PathBuf>, monitor: Option<&gdk::Monitor>) -> Receipt {
+    let result = ui.model.borrow_mut().add_managed_copies(&staged);
     if let Some(staging) = staged.first().and_then(|path| path.parent()) {
         let _ = std::fs::remove_dir_all(staging);
     }
-    present_result(ui, result.map(|()| report), monitor)
+    present_result(ui, result, monitor)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -192,7 +194,7 @@ pub(super) fn attach_drop_target(
         let monitor = monitor.clone();
         target.connect_drop(move |target, value, _, _| {
             leave(target.widget());
-            receive_drop(&ui, value, monitor.as_ref())
+            receive_drop(&ui, value, monitor.as_ref()) == Receipt::Accepted
         });
     }
     {
@@ -214,7 +216,7 @@ pub(super) fn receive_drop(
     ui: &Rc<Ui>,
     value: &glib::Value,
     monitor: Option<&gdk::Monitor>,
-) -> bool {
+) -> Receipt {
     let deduplicate_items = ui.settings.borrow().deduplicate_items;
     let result = if let Ok(files) = value.get::<gdk::FileList>() {
         let payload = DropPayload::from_files(files.files());
@@ -235,7 +237,7 @@ pub(super) fn receive_drop(
             deduplicate_items,
         )
     } else {
-        return false;
+        return Receipt::Unsupported;
     };
     present_result(ui, result, monitor)
 }
@@ -244,16 +246,23 @@ fn present_result(
     ui: &Rc<Ui>,
     result: std::io::Result<AddReport>,
     monitor: Option<&gdk::Monitor>,
-) -> bool {
+) -> Receipt {
     match result {
         Ok(report) => {
             let accepted = report.added > 0 || !report.duplicate_ids.is_empty();
             ui.present_drop_report(report, monitor);
-            accepted
+            if accepted {
+                Receipt::Accepted
+            } else {
+                Receipt::Unsupported
+            }
         }
         Err(error) => {
-            eprintln!("yeet: {error:#}");
-            false
+            if !ui.shelf_shown.get() {
+                ui.show_and_keep(monitor);
+            }
+            ui.report_write_error("add_failed", error);
+            Receipt::Failed
         }
     }
 }
@@ -317,11 +326,8 @@ fn add_drop_payload(
     payload: DropPayload,
     deduplicate_items: bool,
 ) -> std::io::Result<AddReport> {
-    let mut report = model.add_paths_report_with_deduplication(payload.paths, deduplicate_items)?;
+    let mut report = model.add_uri_list(payload.paths, payload.remote_uris, deduplicate_items)?;
     report.rejected += payload.rejected;
-    for uri in payload.remote_uris {
-        report.merge(model.add_remote_uri_report_with_deduplication(&uri, deduplicate_items)?);
-    }
     Ok(report)
 }
 
@@ -342,6 +348,39 @@ fn looks_like_uri(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_link_storage_does_not_leave_half_a_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let existing = dir.path().join("pinned");
+        let file = dir.path().join("handout");
+        std::fs::write(&existing, "keep").unwrap();
+        std::fs::write(&file, "original").unwrap();
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_paths([existing]).unwrap();
+        model.toggle_pinned(0).unwrap();
+        let before = std::fs::read(&state).unwrap();
+        let drop = || DropPayload {
+            paths: vec![file.clone()],
+            remote_uris: vec!["https://example.org/workshop".to_owned()],
+            ..Default::default()
+        };
+        let blocker = dir.path().join("snippets");
+        std::fs::write(&blocker, "occupied").unwrap();
+        assert!(add_drop_payload(&mut model, drop(), false).is_err());
+        assert_eq!(model.items().len(), 1);
+        assert_eq!(std::fs::read(&state).unwrap(), before);
+        std::fs::remove_file(blocker).unwrap();
+        assert_eq!(
+            add_drop_payload(&mut model, drop(), false).unwrap().added,
+            2
+        );
+        assert_eq!(model.items().len(), 3);
+        assert!(model.items()[2].pinned);
+        assert_eq!(model.items(), ShelfModel::load(state).unwrap().items());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "original");
+    }
 
     #[test]
     fn uri_list_keeps_multiple_files_directories_and_remote_urls() {

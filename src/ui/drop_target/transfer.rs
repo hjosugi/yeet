@@ -81,7 +81,7 @@ impl AsyncDrop {
         drop: gdk::Drop,
         monitor: Option<gdk::Monitor>,
     ) {
-        use super::{browser, present_result, receive_drop};
+        use super::{Receipt, browser, present_result, receive_drop};
 
         let formats = drop.formats();
         let mut open = async |mime: &str| {
@@ -95,16 +95,16 @@ impl AsyncDrop {
         {
             let deduplicate = ui.settings.borrow().deduplicate_items;
             let result = item.store(&mut ui.model.borrow_mut(), deduplicate);
-            present_result(&ui, result, monitor.as_ref())
+            present_result(&ui, result, monitor.as_ref()) == Receipt::Accepted
         } else {
             // Firefox on Wayland can advertise a link or both UTF-8
             // spellings but send no bytes for the first representation.
             let offered = PLAIN_TEXT_FORMATS
                 .into_iter()
                 .filter(|mime| formats.contain_mime_type(mime));
-            read_drop_text(offered, open)
-                .await
-                .is_some_and(|text| receive_drop(&ui, &text.to_value(), monitor.as_ref()))
+            read_drop_text(offered, open).await.is_some_and(|text| {
+                receive_drop(&ui, &text.to_value(), monitor.as_ref()) == Receipt::Accepted
+            })
         };
         drop.finish(if accepted {
             gdk::DragAction::COPY

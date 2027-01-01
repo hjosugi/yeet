@@ -135,7 +135,7 @@ impl Ui {
                 }
             });
         }
-        self.detach(|item| !item.pinned && ids.contains(&item.id));
+        let removal = self.detach(|item| !item.pinned && ids.contains(&item.id));
         // A drop can leave the keyboard on Yeet while the user continues
         // typing in the destination. Disarm sent pins as well as removed
         // items, without clearing a newer selection made during the transfer.
@@ -148,22 +148,24 @@ impl Ui {
                 self.list.grab_focus();
             }
         }
-        self.hide_after_removal();
+        if let Err(error) = removal {
+            // The receiver already has the payload. Retrying the drag
+            // would send it twice. Only the shelf edit needs a retry.
+            self.report_write_error("sent_removal_failed", error);
+        } else {
+            self.hide_after_removal();
+        }
     }
 
     pub(super) fn detach(
         self: &Rc<Self>,
         matches: impl Fn(&ShelfItem) -> bool,
-    ) -> Option<Position> {
-        let removed = match self.model.borrow_mut().detach(matches) {
-            Ok(removed) if !removed.is_empty() => removed,
-            Ok(_) => return None,
-            Err(error) => {
-                eprintln!("yeet: {error:#}");
-                return None;
-            }
-        };
-        self.remember_removal(removed, RemovalState::Undoable)
+    ) -> std::io::Result<Option<Position>> {
+        let removed = self.model.borrow_mut().detach(matches)?;
+        if removed.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.remember_removal(removed, RemovalState::Undoable))
     }
 
     pub(super) fn remember_removal(
@@ -312,7 +314,7 @@ impl Ui {
             Ok(ids) => ids,
             Err(error) => {
                 self.removals.borrow_mut().insert(index, entry);
-                eprintln!("yeet: {error:#}");
+                self.report_write_error("undo_failed", error);
                 return;
             }
         };
@@ -415,7 +417,10 @@ impl Ui {
         else {
             return;
         };
-        let position = self.detach(|item| ids.contains(&item.id));
+        let position = match self.detach(|item| ids.contains(&item.id)) {
+            Ok(position) => position,
+            Err(error) => return self.report_write_error("remove_failed", error),
+        };
         // The context menu, row button and Delete key should leave the
         // same neighbour selected, even at the end of a long shelf.
         {
@@ -433,7 +438,9 @@ impl Ui {
     }
 
     pub(super) fn clear_unpinned(self: &Rc<Self>) {
-        self.detach(|item| !item.pinned);
+        if let Err(error) = self.detach(|item| !item.pinned) {
+            return self.report_write_error("remove_failed", error);
+        }
         self.selected.borrow_mut().clear();
         self.refresh();
         self.hide_after_removal();

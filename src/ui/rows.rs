@@ -77,22 +77,47 @@ fn same_names_use_just_enough_of_the_parent_path() {
     );
 }
 
-fn pin_hint(item: &ShelfItem, temporary: bool) -> String {
-    let action = tr(if item.pinned {
+// Wrapping hints belong only to the visible label, never a path, the
+// accessible name, the clipboard or the shortcut.
+fn row_title(item: &ShelfItem, title: String) -> String {
+    if let Some(caption) = item.link_title()
+        && let Some(uri) = item.shortcut_uri()
+    {
+        format!("{caption}\n{}", excerpt_line(uri, 96))
+    } else {
+        match title.rsplit_once('.') {
+            _ if item.mime_type.as_deref() == Some("image/png") && title.starts_with("image-") => {
+                // Let the dimensions stay together at large text scales.
+                title.replacen("image-", "image-\u{200b}", 1)
+            }
+            Some((stem, suffix))
+                if !item.managed && !stem.is_empty() && (1..=8).contains(&suffix.len()) =>
+            {
+                format!("{stem}\u{200b}.{suffix}")
+            }
+            _ => title,
+        }
+    }
+}
+
+fn pin_action(item: &ShelfItem) -> &'static str {
+    tr(if item.pinned {
         "unpin_item"
     } else {
         "pin_item"
-    });
-    let mut lines = vec![
-        action,
-        tr(if item.pinned {
-            "unpin_result"
-        } else if temporary {
-            "pin_temporary"
-        } else {
-            "pin_saved"
-        }),
-    ];
+    })
+}
+
+fn pin_details(item: &ShelfItem, temporary: bool) -> String {
+    let mut lines = Vec::new();
+    if item.pinned {
+        lines.push(tr("unpin_result"));
+    }
+    if temporary {
+        lines.push(tr("pin_temporary"));
+    } else if !item.pinned {
+        lines.push(tr("pin_saved"));
+    }
     if !item.managed {
         lines.push(tr("pin_reference"));
     }
@@ -108,11 +133,14 @@ fn pin_hints_distinguish_originals_from_shelf_copies_and_temporary_pins() {
         for managed in [false, true] {
             item.managed = managed;
             for temporary in [false, true] {
-                let text = pin_hint(&item, temporary);
-                assert!(text.starts_with(tr(if pinned { "unpin_item" } else { "pin_item" })));
+                let text = pin_details(&item, temporary);
+                assert_eq!(
+                    pin_action(&item),
+                    tr(if pinned { "unpin_item" } else { "pin_item" })
+                );
                 assert_eq!(text.contains(tr("pin_reference")), !managed);
                 assert_eq!(text.contains(tr("unpin_result")), pinned);
-                assert_eq!(text.contains(tr("pin_temporary")), !pinned && temporary);
+                assert_eq!(text.contains(tr("pin_temporary")), temporary);
                 assert_eq!(text.contains(tr("pin_saved")), !pinned && !temporary);
             }
         }
@@ -144,7 +172,11 @@ fn update_pin(
         title.to_owned()
     };
     row.update_property(&[gtk::accessible::Property::Label(&name)]);
-    set_button_accessibility(pin, &pin_hint(item, temporary), "");
+    let description = format!("{title}\n{}", pin_details(item, temporary));
+    pin.update_property(&[
+        gtk::accessible::Property::Label(pin_action(item)),
+        gtk::accessible::Property::Description(&description),
+    ]);
 }
 
 impl Ui {
@@ -167,6 +199,7 @@ impl Ui {
         content.set_margin_end(4);
 
         let icon = item_icon(&item.path);
+        icon.set_accessible_role(gtk::AccessibleRole::Presentation);
         let name = gtk::Label::new(None);
         name.set_hexpand(true);
         // `halign: Start` would shrink the label to its natural width and
@@ -174,9 +207,13 @@ impl Ui {
         // and left-aligned inside itself instead.
         name.set_halign(gtk::Align::Fill);
         name.set_xalign(0.0);
-        name.set_wrap(true);
+        // Give a link's caption and address one line each. Both remain
+        // identifiable even when the caption alone would wrap to two lines.
+        let captioned = item.link_title().is_some();
+        name.set_wrap(!captioned);
         name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        name.set_lines(2);
+        // Pango applies this limit to each paragraph, not the whole label.
+        name.set_lines(if captioned { 1 } else { 2 });
         // Keep both ends of a file name. A shared prefix often hides
         // the only difference between two revisions. Avoid injecting
         // hyphens into file names when wrapping them onto a second line.
@@ -192,10 +229,10 @@ impl Ui {
         // Caps only the *requested* width, so a long name never widens the
         // shelf while still expanding into whatever the row has spare.
         name.set_max_width_chars(12);
-        let tooltip = if let Some(link) = item.shortcut_uri() {
-            format!("{}\n{}", excerpt_line(link, 96), tr("copy_to_body"))
+        let detail = if let Some(link) = item.shortcut_uri() {
+            excerpt_line(link, 96)
         } else if passage {
-            format!("{title}\n{}", tr("copy_to_body"))
+            title.clone()
         } else if let Some(source) = item.source_uri.as_deref() {
             format!(
                 "{title}\n{}\n{}",
@@ -208,16 +245,37 @@ impl Ui {
             item.path.display().to_string()
         };
         let id = item.id;
-        let detail = tooltip.clone();
+        let text = offers_text(item);
+        let tooltip = if text {
+            format!("{detail}\n{}", tr("copy_to_body"))
+        } else {
+            detail.clone()
+        };
         let path = item.path.clone();
-        self.row_tooltip(&name, move |_| {
+        self.row_tooltip(&name, move |ui| {
             if !path.exists() {
                 return format!("{detail}\n{}", tr("missing_file"));
             }
-            if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
-                return excerpt;
+            if !text {
+                return detail.clone();
             }
-            detail.clone()
+            let selected = ui.selected.borrow();
+            let with_files = selected.contains(&id)
+                && ui
+                    .model
+                    .borrow()
+                    .items()
+                    .iter()
+                    .any(|other| selected.contains(&other.id) && !offers_text(other));
+            let hint = tr(if with_files {
+                "mixed_files"
+            } else {
+                "copy_to_body"
+            });
+            if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
+                return format!("{excerpt}\n{hint}");
+            }
+            format!("{detail}\n{hint}")
         });
         // Keep each path readable over neighbouring revisions. The icon
         // and stack handle explain the current drag operation.
@@ -242,6 +300,9 @@ impl Ui {
         actions.set_accessible_role(gtk::AccessibleRole::Group);
         actions.update_property(&[gtk::accessible::Property::Label(tr("item_actions"))]);
         let pin = self.pin_button(&row, &actions, item, title.clone());
+        for button in [&preview, &remove] {
+            button.update_property(&[gtk::accessible::Property::Description(&title)]);
+        }
         for button in [&preview, &pin, &remove] {
             actions.append(button);
         }
@@ -254,23 +315,7 @@ impl Ui {
         row.set_child(Some(&content));
         // Also check on interaction for filesystems without notifications.
         let update_name = {
-            // At large font sizes, prefer wrapping before a short file
-            // extension to splitting the letters of the extension itself.
-            // Keep the path, tooltip and accessible name unchanged.
-            let title = match title.rsplit_once('.') {
-                _ if item.mime_type.as_deref() == Some("image/png")
-                    && title.starts_with("image-") =>
-                {
-                    // Let the dimensions stay together at large text scales.
-                    title.replacen("image-", "image-\u{200b}", 1)
-                }
-                Some((stem, suffix))
-                    if !item.managed && !stem.is_empty() && (1..=8).contains(&suffix.len()) =>
-                {
-                    format!("{stem}\u{200b}.{suffix}")
-                }
-                _ => title,
-            };
+            let title = row_title(item, title);
             let path = item.path.clone();
             let preview = preview.clone();
             move || {
@@ -344,7 +389,13 @@ impl Ui {
                 .items()
                 .iter()
                 .find(|item| item.id == id)
-                .map(|item| pin_hint(item, model.is_temporary()))
+                .map(|item| {
+                    format!(
+                        "{}\n{}",
+                        pin_action(item),
+                        pin_details(item, model.is_temporary())
+                    )
+                })
                 .unwrap_or_default()
         });
         update_pin(
@@ -530,6 +581,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             ui.focus_row(index, false);
         }
         let count = ui.selected.borrow().len();
+        let owner_on_close = Rc::downgrade(&ui);
         let popover = gtk::Popover::new();
         popover.set_parent(&parent);
         // Keep both lines of the filename readable whether GTK puts the
@@ -580,7 +632,12 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             });
             let item = row.path.clone();
             let owner = ui.clone();
-            action(tr("reveal")).connect_clicked(move |_| owner.reveal_path(&item));
+            let reveal = tr(if row.managed {
+                "reveal_saved"
+            } else {
+                "reveal"
+            });
+            action(reveal).connect_clicked(move |_| owner.reveal_path(&item));
             let copy = action(tr(if !row.managed {
                 "copy_path"
             } else if row.shortcut_uri().is_some() {
@@ -598,9 +655,11 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             {
                 let source_button = action(tr("copy_source"));
                 source_button.set_tooltip_text(Some(&source));
+                let owner = ui.clone();
                 source_button.connect_clicked(move |_| {
                     if let Some(display) = gdk::Display::default() {
                         display.clipboard().set_text(&source);
+                        owner.show_notice(tr("source_copied"));
                     }
                 });
             }
@@ -612,6 +671,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                     owner.report_missing(&row.path);
                 } else if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&row.path.to_string_lossy());
+                    owner.show_notice(tr("path_copied"));
                 }
             });
             action(tr("remove_item")).connect_clicked(move |_| ui.remove_item(id));
@@ -619,6 +679,9 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
         popover.set_child(Some(&menu));
         let anchor = anchor.clone();
         popover.connect_closed(move |popover| {
+            if let Some(ui) = owner_on_close.upgrade() {
+                ui.suppress_row_hints.set(true);
+            }
             // Returning through normal list navigation selects only the
             // focused row. Restore focus before removing the focused menu.
             if let Some(row) = anchor.upgrade()
