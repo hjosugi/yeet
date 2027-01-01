@@ -122,7 +122,19 @@ def check_readded_pin(home, state, file):
     assert rows()[0]["path"] == str(file)
     xdo("mousemove", "--window", window, "325", "74", "click", "1")
     wait_for("could not pin the first row", lambda: rows()[0]["pinned"])
-    xdo("key", "Delete")
+    pinned = rows()
+    # Tab to Remove, then return to the list. Space should preview the
+    # pinned revision, even if the pointer never moved to a different row.
+    for action in [
+        ("mousemove", "--window", window, "130", "80", "click", "1"),
+        ("key", "ctrl+a"),
+    ]:
+        xdo("key", "Home", "Tab", "Tab", "Tab", *action, "key", "space", "sleep", "0.3")
+        assert rows() == pinned, "Space activated a stale row button"
+        opened_window(r"v3\.webp$")
+        close_preview(window)
+    # Explicit keyboard activation of the button must still work.
+    xdo("key", "Home", "Tab", "Tab", "Tab", "space")
     wait_for("could not remove the pin", lambda: len(rows()) == 2)
     subprocess.run(
         [sys.argv[1], file], env=app_environment(home), check=True, timeout=20
@@ -294,6 +306,37 @@ def check_image_with_source(home):
         app.wait(timeout=10)
 
 
+def check_folder(home):
+    # Record what a file manager needs to bring the folder to the front
+    # on X11. Keep the desktop entry and association in this test home.
+    folder = home / "講座の資料 #1"
+    folder.mkdir()
+    applications = home / "data/applications"
+    applications.mkdir(parents=True)
+    (home / "config").mkdir()
+    (home / "config/mimeapps.list").write_text(
+        "[Default Applications]\ninode/directory=test-files.desktop;\n"
+    )
+    (home / "open.sh").write_text(
+        'printf "%s\\n%s\\n" "$1" "$DESKTOP_STARTUP_ID" > "$HOME/request"\n'
+    )
+    (applications / "test-files.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Files\nStartupNotify=true\n"
+        f'Exec=/bin/sh "{home}/open.sh" %f\nMimeType=inode/directory;\n'
+    )
+    app = subprocess.Popen([sys.argv[1], folder], env=app_environment(home))
+    try:
+        opened_window("^Yeet$")
+        xdo("sleep", "0.4", "key", "Home", "space")
+        request = home / "request"
+        wait_for("folder did not open", lambda: request.exists() and request.stat().st_size)
+        path, startup_id = request.read_text().splitlines()
+        assert path == str(folder) and startup_id, "folder opened without activation"
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
 def check(home, received):
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures"
     files = [home / "講座 #1 v2.jpg", home / "講座 #1 v3.webp"]
@@ -309,6 +352,12 @@ def check(home, received):
         window = opened_window("^Yeet$")
         xdo("sleep", "0.4", "key", "Home")
         before = state.read_bytes()
+        # From the last row, tab past its three actions to the fourth
+        # footer button (Clear). Ctrl+A must bring focus back to the list.
+        xdo("key", "End", *(["Tab"] * 7), "ctrl+a", "space", "sleep", "0.3")
+        assert state.read_bytes() == before, "Space cleared the shelf after Select All"
+        opened_window(r"notes\.txt$")
+        close_preview(window)
         # Switch between a read-only selection and the whole file path
         # without re-opening the preview or touching the pointer.
         xdo("key", "End", "space")
@@ -383,3 +432,5 @@ if __name__ == "__main__":
         check_image_with_source(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_temporary_undo(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_folder(Path(directory))

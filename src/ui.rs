@@ -213,6 +213,7 @@ impl Ui {
         // In single-click activation mode GtkListBox adds each activated
         // row to the selection, even without Ctrl.
         list.set_activate_on_single_click(false);
+        install_row_focus(&list);
         list.set_focusable(true);
         list.set_accessible_role(gtk::AccessibleRole::ListBox);
         list.update_property(&[
@@ -2080,6 +2081,39 @@ fn follow_text_scale(shelf: &gtk::ApplicationWindow) {
     });
 }
 
+fn install_row_focus(list: &gtk::ListBox) {
+    // GtkListBox keeps focus on a child button when the same row is
+    // clicked again. Space over the name could then activate Remove.
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed(|click, _, x, y| {
+        if let Some(target) = click
+            .widget()
+            .and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT))
+            && target.ancestor(gtk::Button::static_type()).is_none()
+            && let Some(row) = target.ancestor(gtk::ListBoxRow::static_type())
+            && row.focus_child().is_some()
+        {
+            row.grab_focus();
+        }
+    });
+    list.add_controller(click);
+
+    // Ctrl+A can also originate on a footer button such as Clear.
+    // Keep the current revision when returning focus to the list.
+    list.connect_select_all(|list| {
+        let row = list
+            .focus_child()
+            .and_downcast::<gtk::ListBoxRow>()
+            .or_else(|| list.selected_rows().into_iter().next())
+            .or_else(|| list.row_at_index(0));
+        if let Some(row) = row {
+            row.grab_focus();
+        }
+    });
+}
+
 fn install_keyboard(ui: &Rc<Ui>) {
     // GtkListBox only collapses a multi-selection when focus actually
     // moves. Home on the first row would leave Delete armed for every row.
@@ -2123,7 +2157,7 @@ fn install_keyboard(ui: &Rc<Ui>) {
             KeyboardAction::Restore => ui_for_keys.restore_last(),
             KeyboardAction::Preview => ui_for_keys.preview_selected(),
             KeyboardAction::Copy => ui_for_keys.copy_selected(),
-            KeyboardAction::SelectAll => ui_for_keys.list.select_all(),
+            KeyboardAction::SelectAll => ui_for_keys.list.emit_select_all(),
             KeyboardAction::Navigate(navigation) => ui_for_keys.navigate_items(
                 navigation,
                 modifiers.contains(gdk::ModifierType::SHIFT_MASK),
@@ -2238,10 +2272,12 @@ fn open_path(path: &Path) {
     #[cfg(target_os = "windows")]
     let result = platform::open_path(path);
     #[cfg(not(target_os = "windows"))]
-    let result = gio::AppInfo::launch_default_for_uri(
-        &gio::File::for_path(path).uri(),
-        gio::AppLaunchContext::NONE,
-    );
+    let result = {
+        // Pass the activation context so an existing file manager can
+        // present the requested folder over the application behind us.
+        let context = gdk::Display::default().map(|display| display.app_launch_context());
+        gio::AppInfo::launch_default_for_uri(&gio::File::for_path(path).uri(), context.as_ref())
+    };
     if let Err(error) = result {
         eprintln!("yeet: open failed: {error}");
     }
@@ -2292,7 +2328,7 @@ fn install_css() {
          .boxed-list row.duplicate { background: mix(@theme_base_color, @warning_color, 0.30); outline: 3px solid @warning_color; outline-offset: -3px; }\n\
          .drag-preview { padding: 8px; border-radius: 10px; background: @theme_bg_color; border: 1px solid @theme_selected_bg_color; }\n\
          .drag-count { min-width: 20px; min-height: 20px; border-radius: 10px; color: @theme_selected_fg_color; background: @theme_selected_bg_color; font-weight: bold; }\n\
-         .shelf-footer, .stack-handle, .yeet-shelf .boxed-list > label { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
+         .shelf-footer, .shelf-header, .yeet-shelf .boxed-list > label { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
          .shelf-hint { padding: 4px 8px; }\n\
          .boxed-list row { background: alpha(@theme_base_color, 0.90); border-radius: 8px; margin-bottom: 3px; transition: 160ms ease-in-out; }\n\
          .row-actions { opacity: 0.72; transition: opacity 160ms ease-in-out; }\n\
