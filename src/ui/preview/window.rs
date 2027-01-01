@@ -192,7 +192,9 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
     }
     window.set_accessible_role(gtk::AccessibleRole::Dialog);
     window.update_property(&[
-        gtk::accessible::Property::Label(tr("preview")),
+        gtk::accessible::Property::Label(
+            window.title().as_deref().unwrap_or_else(|| tr("preview")),
+        ),
         gtk::accessible::Property::Description(tr("preview_help")),
         gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
     ]);

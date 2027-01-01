@@ -185,6 +185,7 @@ impl Ui {
             .visible(platform::supports_manual_placement())
             .build();
         move_handle.set_accessible_role(gtk::AccessibleRole::Button);
+        move_handle.set_cursor_from_name(Some("move"));
 
         let count = gtk::Label::new(Some("0"));
         // Keep the count on one line. A wrapping label here also makes
@@ -326,6 +327,10 @@ impl Ui {
             })
             .transition_duration(if settings.reduced_motion { 0 } else { 180 })
             .build();
+        revealer.connect_child_revealed_notify(|revealer| {
+            // Once the slide ends the controls can size themselves again.
+            revealer.set_width_request(-1);
+        });
         shelf.set_child(Some(&revealer));
 
         let state_path = ProjectDirs::from("io", "hjosugi", "Yeet")
@@ -529,6 +534,7 @@ impl Ui {
                 }
             });
             *ui.global_hotkey.borrow_mut() = Some(hotkey);
+            ui.update_hotkey_accessibility();
         }
         {
             let weak = Rc::downgrade(&ui);
@@ -898,6 +904,9 @@ impl Ui {
         self.clear_button
             .set_tooltip_text((removable > 0).then_some(clear_label.as_str()));
         set_button_accessibility(&self.clear_button, &clear_label, "");
+        // When there is no stack to drag, the grip is the only control
+        // in the header. Let the whole visible strip move the shelf.
+        self.move_handle.set_hexpand(items.len() <= 1);
         self.drag_all.set_visible(items.len() > 1);
         // Keep the pin shortcut in the same place as the shelf grows or
         // shrinks. A short list can still contain several similar versions.
@@ -979,6 +988,15 @@ impl Ui {
             self.shelf.remove_css_class("shelf-dormant");
             self.revealer.set_opacity(1.0);
             platform::set_shelf_input_enabled(&self.shelf, true);
+        }
+        // A sliding revealer reports a fraction of its child's width.
+        // Reserve the full minimum before mapping, or a large toolbar
+        // can outgrow the allocation during the very next frame.
+        if !self.revealer.reveals_child()
+            && let Some(content) = self.revealer.child()
+        {
+            let (minimum, ..) = content.measure(gtk::Orientation::Horizontal, -1);
+            self.revealer.set_width_request(minimum);
         }
         self.shelf.set_visible(true);
         self.revealer.set_reveal_child(true);
@@ -1368,7 +1386,6 @@ impl Ui {
             .update_property(&[gtk::accessible::Property::Label(tr("move_shelf"))]);
         self.move_handle.set_tooltip_text(Some(tr("move_shelf")));
         self.next_pin.set_label(tr("next_pin"));
-        self.next_pin.set_tooltip_text(Some(tr("next_pin_hint")));
         set_button_accessibility(&self.next_pin, tr("next_pin_hint"), "");
         self.shelf.update_property(&[
             gtk::accessible::Property::Label(tr("shelf_title")),
@@ -1395,12 +1412,23 @@ impl Ui {
     }
 
     fn update_hotkey_accessibility(&self) {
-        let settings = self.settings.borrow();
-        let shortcut = &settings.global_hotkey;
-        let description = tr("clipboard_shortcut").replace("{shortcut}", shortcut);
-        set_button_accessibility(&self.clipboard_button, tr("capture_clipboard"), shortcut);
-        self.clipboard_button
-            .update_property(&[gtk::accessible::Property::Description(&description)]);
+        let button = &self.clipboard_button;
+        set_button_accessibility(button, tr("capture_clipboard"), "");
+        // The portal can decline or remap our preferred shortcut. Only a
+        // registered Windows binding tells us the actual double press.
+        if cfg!(target_os = "windows")
+            && self
+                .global_hotkey
+                .borrow()
+                .as_ref()
+                .is_some_and(|hotkey| hotkey.registration_error().is_none())
+        {
+            let shortcut = &self.settings.borrow().global_hotkey;
+            let description = tr("clipboard_shortcut").replace("{shortcut}", shortcut);
+            button.update_property(&[gtk::accessible::Property::Description(&description)]);
+        } else {
+            button.reset_property(gtk::AccessibleProperty::Description);
+        }
     }
 
     fn reset_notice(&self) {
@@ -1795,7 +1823,6 @@ impl Ui {
                         if ui.settings.borrow().global_hotkey != normalized {
                             ui.settings.borrow_mut().global_hotkey = normalized.clone();
                             ui.save_settings();
-                            ui.update_hotkey_accessibility();
                         }
                         if entry.text().as_str() != normalized {
                             entry.set_text(&normalized);
@@ -1805,6 +1832,7 @@ impl Ui {
                         error_label.set_text(&global_hotkey_error_text(&error));
                     }
                 }
+                ui.update_hotkey_accessibility();
             });
             let apply_global_hotkey = apply_global_hotkey.clone();
             global_hotkey.connect_activate(move |_| apply_global_hotkey.emit_clicked());
