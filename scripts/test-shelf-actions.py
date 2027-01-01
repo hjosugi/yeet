@@ -431,12 +431,23 @@ def check_preview_target(home):
         opened_window("^Yeet$")
         xdo("sleep", "0.5", "key", "Home", "space")
         preview = opened_window(r"edition-1\.png$")
-        xdo("sleep", "0.4")
+        # On a wide X server a 720px preview can fit the hint on one
+        # line. Force the narrow layout and verify the click before copy.
+        xdo("windowsize", preview, "560", "460", "sleep", "0.4")
         assert xdo("getwindowname", preview) == f"{home.name} · {files[1].name}"
         rect = geometry(preview)
         x = str(rect["WIDTH"] - 28)
         y = str(rect["HEIGHT"] - 54)
-        xdo("mousemove", "--window", preview, x, y)
+        xdo("mousemove", "--window", preview, x, y, "click", "1")
+        wait_for(
+            "pointer missed the arrow before copy",
+            lambda: xdo("getwindowname", preview) == f"{home.name} · {files[0].name}",
+        )
+        xdo("key", "Left")
+        wait_for(
+            "could not return to the first image",
+            lambda: xdo("getwindowname", preview) == f"{home.name} · {files[1].name}",
+        )
         xdo("key", "ctrl+c", "sleep", "0.3")
         expect_file_clipboard(files[1])
         xdo("click", "1")
