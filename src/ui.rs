@@ -18,7 +18,7 @@ mod plain_text {
 use crate::platform;
 use crate::services::{DesktopAction, DesktopServices};
 use directories::ProjectDirs;
-use drag_source::{add_drag_source, copy_snippets};
+use drag_source::add_drag_source;
 use drop_target::attach_drop_target;
 #[cfg(not(target_os = "windows"))]
 use drop_target::receive_drop;
@@ -161,6 +161,7 @@ impl Ui {
         outer.set_margin_end(8);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        header.add_css_class("shelf-header");
         header.set_accessible_role(gtk::AccessibleRole::Banner);
         // Keep the move grip separate from the stack drag target.
         let grip = gtk::Image::from_icon_name("list-drag-handle-symbolic");
@@ -173,7 +174,7 @@ impl Ui {
         move_handle.set_accessible_role(gtk::AccessibleRole::Button);
 
         let count = gtk::Label::new(Some("0"));
-        // Keep the fraction on one line. A wrapping label here also makes
+        // Keep the count on one line. A wrapping label here also makes
         // GTK 4.14 disagree about the toolbar height during the reveal.
         count.set_hexpand(true);
         count.set_xalign(0.0);
@@ -420,6 +421,8 @@ impl Ui {
             let list = ui.list.clone();
             list.connect_selected_rows_changed(move |_| {
                 if !ui.refreshing.get() {
+                    // A previous drag or copy notice describes that selection.
+                    ui.reset_notice();
                     ui.sync_selection();
                 }
             });
@@ -442,8 +445,8 @@ impl Ui {
                 let page = adjustment.page_size();
                 let previous = previous_page.replace(page);
                 if let Some(ui) = weak.upgrade() {
-                    if ui.notice.is_visible() && page < previous {
-                        ui.keep_last_row_visible(adjustment, previous);
+                    if page < previous {
+                        ui.keep_row_visible(adjustment, previous);
                     }
                     ui.update_pin_jump();
                 }
@@ -853,7 +856,9 @@ impl Ui {
         self.count.set_text(&if count == 0 || total == 1 {
             total.to_string()
         } else {
-            format!("{count}/{total}")
+            // The header already shows the total. A fraction here looks
+            // like the current row number, especially after jumping to a pin.
+            format!("✓ {count}")
         });
         update_selection_accessibility(&self.list);
     }
@@ -865,17 +870,27 @@ impl Ui {
         }
     }
 
-    // End brings the row into view but can leave its bottom padding
-    // outside the viewport. Keep it reachable while a notice is shown.
-    fn keep_last_row_visible(&self, adjustment: &gtk::Adjustment, previous: f64) {
-        let index = self.model.borrow().items().len() as i32 - 1;
-        let Some(row) = self.list.row_at_index(index) else {
-            return;
-        };
-        let bounds = row.allocation();
-        let center = f64::from(bounds.y() + bounds.height() / 2);
+    // A notice can shrink the list after End, Shift+Up, Ctrl+C. Preserve
+    // the bottom of the visible selection when the focused row still fits.
+    fn keep_row_visible(&self, adjustment: &gtk::Adjustment, previous: f64) {
         let value = adjustment.value();
-        if value > 0. && center <= value + previous {
+        let page = adjustment.page_size();
+        let focus = self.focused_row();
+        let focus_top = focus.as_ref().map(|row| f64::from(row.allocation().y()));
+        let clipped = self
+            .list
+            .selected_rows()
+            .into_iter()
+            .chain(focus)
+            .filter(|row| {
+                let bounds = row.allocation();
+                let center = f64::from(bounds.y() + bounds.height() / 2);
+                let bottom = f64::from(bounds.y() + bounds.height());
+                (value..=value + previous).contains(&center)
+                    && bottom > value + page
+                    && focus_top.is_none_or(|top| top < value || bottom <= top + page)
+            });
+        if let Some(row) = clipped.max_by_key(gtk::ListBoxRow::index) {
             reveal_row_after_layout(&row, adjustment.clone(), move |_, adjustment| {
                 adjustment.value() == value
             });
@@ -1127,10 +1142,7 @@ impl Ui {
         if items.is_empty() {
             return;
         }
-        if copy_snippets(&items, &display.clipboard()) {
-            return;
-        }
-        if drag_source::copy_files(&items, &display.clipboard()) && drag_source::mixed_files(&items)
+        if drag_source::copy_items(&items, &display.clipboard()) && drag_source::mixed_files(&items)
         {
             drop(model);
             self.show_notice(tr("mixed_files"));
@@ -1156,15 +1168,15 @@ impl Ui {
             .min()
     }
 
-    fn focused_row_index(&self) -> Option<usize> {
-        let focus = gtk::prelude::GtkWindowExt::focus(&self.shelf)?;
-        if let Ok(row) = focus.clone().downcast::<gtk::ListBoxRow>() {
-            return usize::try_from(row.index()).ok();
-        }
-        focus
+    fn focused_row(&self) -> Option<gtk::ListBoxRow> {
+        // GTK includes the widget itself when finding an ancestor.
+        gtk::prelude::GtkWindowExt::focus(&self.shelf)?
             .ancestor(gtk::ListBoxRow::static_type())
-            .and_then(|widget| widget.downcast::<gtk::ListBoxRow>().ok())
-            .and_then(|row| usize::try_from(row.index()).ok())
+            .and_downcast()
+    }
+
+    fn focused_row_index(&self) -> Option<usize> {
+        usize::try_from(self.focused_row()?.index()).ok()
     }
 
     fn focused_path(&self) -> Option<PathBuf> {
@@ -1191,17 +1203,50 @@ impl Ui {
             .position(|item| item.id == id)
     }
 
-    fn show_message(&self, message: &str, detail: &str) {
-        gtk::AlertDialog::builder()
-            .message(message)
-            .detail(detail)
-            .buttons([tr("close")])
-            .build()
-            .show(Some(&self.shelf));
+    fn report_missing(&self, path: &Path) {
+        show_message(&self.shelf, tr("missing_file"), &path.to_string_lossy());
     }
 
-    fn report_missing(&self, path: &Path) {
-        self.show_message(tr("missing_file"), &path.to_string_lossy());
+    fn reveal_path(self: &Rc<Self>, path: &Path) {
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                open_path(parent);
+            }
+            return;
+        }
+        // Opening just the directory can leave a different revision selected.
+        #[cfg(target_os = "windows")]
+        match platform::reveal_path(path) {
+            Ok(()) => self.hide(),
+            Err(error) => eprintln!("yeet: reveal failed: {error}"),
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let file = gio::File::for_path(path);
+            let parent = path.parent().map(Path::to_owned);
+            let weak = Rc::downgrade(self);
+            gtk::FileLauncher::new(Some(&file)).open_containing_folder(
+                Some(&self.shelf),
+                gio::Cancellable::NONE,
+                move |result| match result {
+                    // The always-on-top shelf can obscure the selected file.
+                    Ok(()) => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.hide();
+                        }
+                    }
+                    Err(error)
+                        if error.matches(gtk::DialogError::Dismissed)
+                            || error.matches(gtk::DialogError::Cancelled) => {}
+                    // Some desktops have no portal or FileManager1 service.
+                    Err(_) => {
+                        if let Some(parent) = parent {
+                            open_path(&parent);
+                        }
+                    }
+                },
+            );
+        }
     }
 
     fn focus_row(&self, index: usize, extend_selection: bool) {
@@ -1258,7 +1303,7 @@ impl Ui {
         }
     }
 
-    fn preview_selected(&self) {
+    fn preview_selected(self: &Rc<Self>) {
         let path = self
             .focused_path()
             .or_else(|| self.selected_paths().into_iter().next());
@@ -1867,6 +1912,15 @@ impl Ui {
     }
 }
 
+fn show_message(parent: &impl IsA<gtk::Window>, message: &str, detail: &str) {
+    gtk::AlertDialog::builder()
+        .message(message)
+        .detail(detail)
+        .buttons([tr("close")])
+        .build()
+        .show(Some(parent));
+}
+
 fn close_on_escape(window: &gtk::Window) {
     let keys = gtk::EventControllerKey::new();
     let window_for_keys = window.downgrade();
@@ -2207,20 +2261,6 @@ fn open_path(path: &Path) {
     }
 }
 
-fn reveal_path(path: &Path) {
-    // Explorer can select the item itself, not only open its folder.
-    #[cfg(target_os = "windows")]
-    if path.exists() {
-        if let Err(error) = platform::reveal_path(path) {
-            eprintln!("yeet: reveal failed: {error}");
-        }
-        return;
-    }
-    if let Some(parent) = path.parent() {
-        open_path(parent);
-    }
-}
-
 #[cfg(not(target_os = "windows"))]
 fn clipboard_is_sensitive(clipboard: &gdk::Clipboard) -> bool {
     clipboard.formats().mime_types().iter().any(|mime| {
@@ -2256,6 +2296,8 @@ fn install_css() {
         ".yeet-shelf { border: 1px solid alpha(@theme_selected_bg_color, 0.55); border-radius: 12px; }\n\
          .yeet-shelf .boxed-list, .yeet-shelf scrolledwindow, .yeet-shelf viewport { background: transparent; }\n\
          .yeet-content { min-width: 18em; }\n\
+         .yeet-content switch:not(:disabled) > slider { background: @theme_fg_color; }\n\
+         .yeet-content switch:checked:not(:disabled) > slider { background: @theme_selected_fg_color; }\n\
          .yeet-shelf.shelf-dormant { background: transparent; border-color: transparent; }\n\
          .yeet-edge { background: alpha(@theme_selected_bg_color, 0.04); }\n\
          .yeet-edge:drop(active) { background: alpha(@theme_selected_bg_color, 0.65); }\n\
@@ -2272,9 +2314,10 @@ fn install_css() {
          .row-actions.no-motion { transition: none; }\n\
          .row-action { min-width: 30px; min-height: 30px; padding: 3px; }\n\
          .touch-target { min-width: 32px; min-height: 32px; padding: 4px; }\n\
-         .row-action:not(:disabled):not(.pinned), .shelf-footer button:not(:disabled) { color: @theme_text_color; }\n\
+         .row-action:not(:disabled):not(.pinned), .shelf-header button:not(:disabled), .shelf-footer button:not(:disabled) { color: @theme_text_color; }\n\
          .row-action.pinned, .boxed-list row:selected .row-action.pinned { background: @theme_fg_color; color: @theme_bg_color; border-radius: 50%; }\n\
-         .context-action { min-height: 34px; padding: 6px 10px; color: @theme_fg_color; }\n\
+         .stack-handle, .context-action { min-height: 34px; }\n\
+         .context-action { padding: 6px 10px; color: @theme_fg_color; }\n\
          .boxed-list row:selected { background: mix(@theme_base_color, @theme_selected_bg_color, 0.24); color: @theme_text_color; box-shadow: inset 3px 0 @theme_selected_bg_color; }\n\
          .boxed-list row:focus-visible, button:focus-visible, switch:focus-visible, spinbutton:focus-visible, dropdown:focus-visible { outline: 3px solid @theme_selected_bg_color; outline-offset: -3px; }\n\
 ",

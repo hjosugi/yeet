@@ -2,8 +2,8 @@
 //! identity even if a later drop inserts a new row before this one.
 
 use super::drag_source::{drag_hint, offers_text};
-use super::preview::{is_image, is_pdf, is_text};
-use super::{Ui, add_drag_source, open_path, reveal_path, set_button_accessibility};
+use super::preview::{excerpt_line, is_image, is_pdf, is_text};
+use super::{Ui, add_drag_source, open_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -85,6 +85,45 @@ fn same_names_use_just_enough_of_the_parent_path() {
     );
 }
 
+fn pin_hint(item: &ShelfItem, temporary: bool) -> String {
+    let action = tr(if item.pinned {
+        "unpin_item"
+    } else {
+        "pin_item"
+    });
+    let mut lines = vec![
+        action,
+        tr(if temporary {
+            "pin_temporary"
+        } else {
+            "pin_saved"
+        }),
+    ];
+    if !item.managed {
+        lines.push(tr("pin_reference"));
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn pin_hints_distinguish_originals_from_shelf_copies_and_temporary_pins() {
+    let mut item: ShelfItem =
+        serde_json::from_value(serde_json::json!({"path": "chart.png"})).unwrap();
+    for pinned in [false, true] {
+        item.pinned = pinned;
+        for managed in [false, true] {
+            item.managed = managed;
+            for temporary in [false, true] {
+                let text = pin_hint(&item, temporary);
+                assert!(text.starts_with(tr(if pinned { "unpin_item" } else { "pin_item" })));
+                assert_eq!(text.contains(tr("pin_reference")), !managed);
+                assert_eq!(text.contains(tr("pin_temporary")), temporary);
+                assert_eq!(text.contains(tr("pin_saved")), !temporary);
+            }
+        }
+    }
+}
+
 impl Ui {
     pub(super) fn item_row(
         self: &Rc<Self>,
@@ -130,12 +169,14 @@ impl Ui {
         // Caps only the *requested* width, so a long name never widens the
         // shelf while still expanding into whatever the row has spare.
         name.set_max_width_chars(12);
-        let tooltip = if offers_text(item) {
+        let tooltip = if let Some(link) = item.shortcut_uri() {
+            format!("{}\n{}", excerpt_line(link, 96), tr("copy_to_body"))
+        } else if passage {
             format!("{title}\n{}", tr("copy_to_body"))
         } else if let Some(source) = item.source_uri.as_deref() {
             format!(
                 "{title}\n{}\n{}",
-                source.chars().take(96).collect::<String>(),
+                excerpt_line(source, 96),
                 tr("source_hint")
             )
         } else if item.managed {
@@ -172,11 +213,7 @@ impl Ui {
         });
         let pin = row_button(
             "view-pin-symbolic",
-            tr(if item.pinned {
-                "unpin_item"
-            } else {
-                "pin_item"
-            }),
+            pin_hint(item, self.model.borrow().is_temporary()),
             "",
         );
         if item.pinned {
@@ -188,7 +225,8 @@ impl Ui {
         } else {
             row_button("document-open-symbolic", tr("open"), "Space Enter")
         };
-        let remove = row_button("window-close-symbolic", tr("remove_item"), "Delete");
+        // Delete acts on the selection, whereas this button only affects its row.
+        let remove = row_button("window-close-symbolic", tr("remove_one"), "");
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         actions.add_css_class("row-actions");
         actions.set_accessible_role(gtk::AccessibleRole::Group);
@@ -320,15 +358,15 @@ fn row_tooltip(widget: &impl IsA<gtk::Widget>, show: impl Fn(&gtk::Tooltip) -> b
     });
 }
 
-fn row_button(icon: &str, label: &'static str, shortcut: &str) -> gtk::Button {
+fn row_button(icon: &str, label: impl AsRef<str> + 'static, shortcut: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.add_css_class("flat");
     button.add_css_class("row-action");
+    set_button_accessibility(&button, label.as_ref(), shortcut);
     row_tooltip(&button, move |tooltip| {
-        tooltip.set_text(Some(label));
+        tooltip.set_text(Some(label.as_ref()));
         true
     });
-    set_button_accessibility(&button, label, shortcut);
     button
 }
 
@@ -455,7 +493,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
     // of shelf rows should not mean hundreds of hidden popovers.
     let ui = Rc::downgrade(ui);
     let anchor = row.downgrade();
-    let show = move |parent: Option<gtk::Widget>, x: f64, y: f64| {
+    let show = move |parent: Option<gtk::Widget>, x: f64| {
         let (Some(parent), Some(ui)) = (parent, ui.upgrade()) else {
             return;
         };
@@ -468,7 +506,9 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
         let count = ui.selected.borrow().len();
         let popover = gtk::Popover::new();
         popover.set_parent(&parent);
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        // Keep both lines of the filename readable whether GTK puts the
+        // menu above or below the row. Retain the pointer's horizontal aim.
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, 0, 1, parent.height())));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let action = |label: &str| {
             let button = gtk::Button::with_label(label);
@@ -513,7 +553,8 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                 }
             });
             let item = row.path.clone();
-            action(tr("reveal")).connect_clicked(move |_| reveal_path(&item));
+            let owner = ui.clone();
+            action(tr("reveal")).connect_clicked(move |_| owner.reveal_path(&item));
             let copy = action(tr(if !row.managed {
                 "copy_path"
             } else if row.shortcut_uri().is_some() {
@@ -572,8 +613,7 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             && row.has_focus()
         {
             let x = f64::from(row.width()) / 3.0;
-            let y = f64::from(row.height()) / 2.0;
-            on_key(Some(row), x, y);
+            on_key(Some(row), x);
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
@@ -582,18 +622,18 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
     let on_click = show.clone();
-    click.connect_pressed(move |gesture, _, x, y| {
+    click.connect_pressed(move |gesture, _, x, _| {
         gesture.set_state(gtk::EventSequenceState::Claimed);
-        on_click(gesture.widget(), x, y);
+        on_click(gesture.widget(), x);
     });
     widget.add_controller(click);
     let long_press = gtk::GestureLongPress::new();
     // Pausing before moving the mouse should still start a drag. A menu
     // here would also consume the next click outside it.
     long_press.set_touch_only(true);
-    long_press.connect_pressed(move |gesture, x, y| {
+    long_press.connect_pressed(move |gesture, x, _| {
         gesture.set_state(gtk::EventSequenceState::Claimed);
-        show(gesture.widget(), x, y);
+        show(gesture.widget(), x);
     });
     widget.add_controller(long_press);
 }

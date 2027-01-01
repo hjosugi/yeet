@@ -104,19 +104,19 @@ messages! {
     ),
     "drop_here" => (
         "Drop files, folders, pictures, links or text here",
-        "ファイルや画像、文章、\nリンクをここにドロップ",
+        "ファイル、フォルダー、画像、\nリンク、文章をここにドロップ",
     ),
     "drag_copy" => (
         "Drag to copy. Start with Shift to allow a move.",
-        "ドラッグでコピー。Shiftを押しながら始めると移動もできます。",
+        "コピーします。移動は Shift を押しながら開始します。",
     ),
     "drag_pinned" => (
         "Drags that include pinned items always copy.",
         "ピン留めした項目を含む場合は常にコピーします。",
     ),
     "drag_result" => (
-        "Yeet removes the items you send from the shelf unless they’re pinned.",
-        "渡した項目のうち、ピン留めしていないものが棚から外れます。",
+        "Sent items leave the shelf unless pinned.",
+        "渡した後はピン留めした項目だけが棚に残ります。",
     ),
     "drag_as_files" => ("Send as files", "ファイルとして渡す"),
     "mixed_files" => (
@@ -151,8 +151,8 @@ messages! {
     "missing_file" => ("The original is no longer here", "元の場所にファイルがありません"),
     "missing_short" => ("Missing", "原本なし"),
     "missing_hint" => (
-        "Original missing. Restore it, then press Ctrl+Z here within 5 min.",
-        "原本がありません。元に戻して5分以内に棚で Ctrl+Z",
+        "Original missing. Within 5 min of removal, put it back and press Ctrl+Z here.",
+        "原本がありません。棚から消えて5分以内に原本を戻し、棚で Ctrl+Z",
     ),
     "empty_file" => ("This file is empty", "ファイルは空です"),
     "ready_to_restore" => ("Restore to shelf (Ctrl+Z)", "棚に戻す (Ctrl+Z)"),
@@ -167,8 +167,8 @@ messages! {
         "取り込めるファイル、文章、画像がありません",
     ),
     "restore_missing" => (
-        "Undo in Files, then press Ctrl+Z here within 5 min.",
-        "ファイルを元に戻し、5分以内に棚で Ctrl+Z",
+        "Within 5 min of removal, undo the move in your file manager and press Ctrl+Z here.",
+        "棚から消えて5分以内にファイルを元の場所に戻し、棚で Ctrl+Z",
     ),
     "drag_left" => (
         "Click or drag to the left edge to show the shelf.",
@@ -182,7 +182,20 @@ messages! {
     "settings" => ("Settings", "設定"),
     "pin_item" => ("Pin to keep on the shelf after dragging", "ピン留めして、渡した後も棚に残す"),
     "unpin_item" => ("Unpin item", "ピン留めを解除"),
+    "pin_reference" => (
+        "Keep the original. Pinning does not save a copy.",
+        "コピーは作りません。原本を残してください。",
+    ),
+    "pin_saved" => (
+        "Pins return when Yeet restores the shelf at launch.",
+        "起動時に棚を復元するとピン留めも戻ります。",
+    ),
+    "pin_temporary" => (
+        "Pins on this temporary shelf expire when you quit Yeet.",
+        "一時棚のピン留めは Yeet を終了するまでです。",
+    ),
     "preview_item" => ("Preview item", "項目をプレビュー"),
+    "remove_one" => ("Remove only this item from the shelf", "この1件だけを棚から外す"),
     "remove_item" => ("Remove from shelf", "棚から外す"),
     "item_actions" => ("Item actions", "項目の操作"),
     "preview" => ("Preview", "プレビュー"),
@@ -200,8 +213,8 @@ messages! {
     "system" => ("System", "システム"),
     "light" => ("Light", "ライト"),
     "dark" => ("Dark", "ダーク"),
-    "english" => ("English", "英語"),
-    "japanese" => ("Japanese", "日本語"),
+    "english" => ("English", "English"),
+    "japanese" => ("日本語", "日本語"),
     "summon_on_drag" => ("Show while dragging", "ドラッグ中に自動で表示"),
     "summon_on_drag_hint" => (
         "Reveal the shelf as soon as a drag starts anywhere, without aiming at the screen edge first.",
@@ -236,7 +249,7 @@ messages! {
     "deduplicate_items" => ("Ignore duplicate items", "重複項目を追加しない"),
     "stack_multi_drop" => ("Select items dropped together", "一括追加した項目を選択"),
     "start_session" => ("Start with the session", "ログイン時に起動"),
-    "edge_width" => ("Edge width (px)", "画面端の幅 (px)"),
+    "edge_width" => ("Shelf activation width (px)", "棚を開く画面端の幅 (px)"),
     "shelf_opacity" => ("Shelf opacity (%)", "棚の不透明度 (%)"),
     "move_shelf" => ("Drag to move the shelf", "ドラッグして棚を移動"),
     "shelf_opacity_hint" => (
@@ -276,6 +289,7 @@ messages! {
     "open" => ("Open", "開く"),
     "reveal" => ("Reveal in file manager", "ファイルマネージャーで表示"),
     "copy_path" => ("Copy path", "パスをコピー"),
+    "copy_failed" => ("Couldn’t copy this item", "この項目をコピーできませんでした"),
     "copy_content" => ("Copy contents", "内容をコピー"),
     "copy_files" => ("Copy as files", "ファイルとしてコピー"),
     "copy_image" => ("Copy image", "画像をコピー"),
@@ -298,10 +312,13 @@ messages! {
     "text_preview" => ("Text preview", "文章のプレビュー"),
     "link_preview" => ("Link preview", "リンクのプレビュー"),
     "pdf_preview" => ("First page of the PDF", "PDF の1ページ目"),
-    "preview_help" => ("Press Escape to close the preview.", "Esc でプレビューを閉じます。"),
+    "preview_help" => (
+        "Ctrl+C copies the selected text or the item in this preview. Escape closes it.",
+        "Ctrl+C で選択した文章か表示中の項目をコピーし、Esc でプレビューを閉じます。",
+    ),
     "copy_to_body" => (
-        "Use Ctrl+C to paste into the message body. Dragging can attach a file.",
-        "メール本文には Ctrl+C でコピーして貼り付けます。ドラッグすると添付になる場合があります。",
+        "Ctrl+C copies text. Dragging may attach a file.",
+        "Ctrl+C で本文をコピー。ドラッグは添付になる場合があります。",
     ),
     "clipboard_shortcut" => ("Press {shortcut} twice", "{shortcut} を2回押す"),
     "selection_count" => ("{selected} of {total} selected", "{total}件中{selected}件を選択中"),

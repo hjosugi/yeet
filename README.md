@@ -8,8 +8,10 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.12** adds WebP previews on Windows. Select a WebP file on the
-shelf and press **Space** to see the picture.
+To check which revision you have, select a file and press **Space**.
+In the preview, **Ctrl+C** copies just that item, even if several rows
+are selected on the shelf. If you select text, it copies the selection.
+Press **Esc** to return to the row. **v0.7.12** adds WebP previews on Windows.
 
 On GNOME you can drag text and links back into Firefox
 even with the Shell extension off. If a text box refuses an image, you
@@ -35,8 +37,11 @@ Removed something by mistake, or cancelled a conflict dialog in Files?
 Click **Undo** on the shelf. If it hid, click the screen edge or run `yeet --toggle` and
 press **Ctrl+Z** within five minutes. Keep Yeet running until then. If you
 used Shift to move the original, undo that move in the destination app first.
+With duplicate prevention on, re-adding the same original before pressing
+**Ctrl+Z** restores its pin on the new row.
 
-When the list scrolls, **Next pin** jumps between pinned items. **Clear
+When the list scrolls, **Next pin** jumps between pinned items. The number
+beside ✓ counts selected items. **Clear
 unpinned** shows how many items it will remove across the entire shelf.
 To remove just the selected rows, press **Delete**.
 

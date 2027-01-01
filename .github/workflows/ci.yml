@@ -60,7 +60,7 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libgtk-4-dev libwayland-dev wayland-protocols
-          meson ninja-build sway xvfb weston xdotool
+          meson ninja-build sway xvfb weston xdotool xsel python3-gi
           patchelf desktop-file-utils librsvg2-dev libgdk-pixbuf-2.0-dev file
       - name: Build gtk4-layer-shell
         shell: bash
@@ -85,6 +85,8 @@ jobs:
         run: bash scripts/check-release-metadata.sh
       - name: Exercise repeated Undo and selection after clearing
         run: bash scripts/test-shelf-undo.sh ./target/release/yeet
+      - name: Check the preview clipboard and file manager selection
+        run: xvfb-run -a /usr/bin/python3 scripts/test-shelf-actions.py ./target/release/yeet
       - name: Retry unanswered and rejected GTK drops
         run: >-
           xvfb-run -a dbus-run-session -- env YEET_XVFB=1

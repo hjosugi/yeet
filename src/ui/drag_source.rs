@@ -386,7 +386,7 @@ pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Strin
     }
     let mut lines = Vec::new();
     if text && files {
-        lines.push(tr("mixed_files"));
+        lines.push(tr("drag_as_files"));
     }
     if pinned {
         lines.push(tr("drag_pinned"));
@@ -453,7 +453,11 @@ fn clipboard_files(items: &[&ShelfItem]) -> gdk::ContentProvider {
     gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(uris))
 }
 
-pub(super) fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
+pub(super) fn copy_items(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
+    copy_snippets(items, clipboard) || copy_files(items, clipboard)
+}
+
+fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
     // Explorer pastes CF_HDROP, which GTK's clipboard does not offer.
     #[cfg(target_os = "windows")]
     let result = {
@@ -470,7 +474,7 @@ pub(super) fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bo
     true
 }
 
-pub(super) fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
+fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
     let Ok(Some(payload)) = selection_payload(items) else {
         return false;
     };

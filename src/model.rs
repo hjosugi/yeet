@@ -186,11 +186,14 @@ impl RemovedItems {
         self.0.iter().map(|(_, item)| item)
     }
 
-    /// Explicitly shelving a file at a missing path supersedes the old
-    /// recovery prompt. Never transfer a pin to the newly added file.
+    /// A replacement supersedes the recovery prompt, but re-adding the
+    /// original by hand must still let Undo recover its pin.
     pub fn forget_readded(&mut self, paths: &HashSet<&Path>) {
-        self.0
-            .retain(|(_, item)| item.managed || !paths.contains(item.path.as_path()));
+        self.0.retain(|(_, item)| {
+            item.managed
+                || !paths.contains(item.path.as_path())
+                || (item.pinned && item.is_available())
+        });
     }
 }
 
@@ -467,6 +470,23 @@ impl ShelfModel {
         Ok(RemovedItems(removed))
     }
 
+    /// Keep the new row and its ID. A matching path alone must never
+    /// confer the pin of a different file that used to live there.
+    fn recover_pin(&mut self, removed: &ShelfItem) -> Option<Uuid> {
+        if !removed.pinned || removed.managed {
+            return None;
+        }
+        let path = comparison_path(&removed.path);
+        let row = self.items.iter_mut().find(|row| {
+            !row.managed && row.original == removed.original && comparison_path(&row.path) == path
+        })?;
+        if row.pinned {
+            return None;
+        }
+        row.pinned = true;
+        Some(row.id)
+    }
+
     /// Restore references only. Never move a file back from its destination
     /// or recreate a missing original. Leave missing paths in the same undo
     /// entry so the user can undo a move in Files and try again.
@@ -475,6 +495,7 @@ impl ShelfModel {
         removed: &mut RemovedItems,
         deduplicate: bool,
     ) -> io::Result<Vec<Uuid>> {
+        let previous = self.items.clone();
         let mut restored = Vec::new();
         let mut pending = Vec::new();
         let mut ids: HashSet<_> = self.items.iter().map(|item| item.id).collect();
@@ -488,7 +509,11 @@ impl ShelfModel {
                 pending.push((*index, item.clone()));
                 continue;
             }
-            if !ids.insert(item.id) || (deduplicate && !paths.insert(comparison_path(&item.path))) {
+            if !ids.insert(item.id) {
+                continue;
+            }
+            if deduplicate && !paths.insert(comparison_path(&item.path)) {
+                restored.extend(self.recover_pin(item));
                 continue;
             }
             let position = index.saturating_sub(pending.len()).min(self.items.len());
@@ -498,7 +523,7 @@ impl ShelfModel {
         if !restored.is_empty()
             && let Err(error) = self.save()
         {
-            self.items.retain(|item| !restored.contains(&item.id));
+            self.items = previous;
             return Err(error);
         }
         removed.0 = pending;
@@ -1786,6 +1811,69 @@ mod tests {
         model.add_paths([path]).unwrap();
         assert_eq!(model.restore(&mut removed, false).unwrap().len(), 1);
         assert_eq!(model.items().len(), 2);
+    }
+
+    #[test]
+    fn undo_restores_a_readded_originals_pin_without_replacing_the_new_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let path = dir.path().join("講座 v3.webp");
+        let other = dir.path().join("other");
+        fs::write(&path, "original").unwrap();
+        fs::write(&other, "other").unwrap();
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_paths([other, path.clone()]).unwrap();
+        model.toggle_pinned(0).unwrap();
+        let mut removed = model.detach(|_| true).unwrap();
+        model.add_paths([path.clone()]).unwrap();
+        let new_row = model.items()[0].clone();
+
+        // The pin change and the other restored row are one transaction.
+        let blocker = dir.path().join("shelf.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        assert!(model.restore(&mut removed, true).is_err());
+        assert_eq!(model.items(), std::slice::from_ref(&new_row));
+        assert_eq!(removed.items().len(), 2);
+        fs::remove_dir(blocker).unwrap();
+        let restored = model.restore(&mut removed, true).unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(model.items().len(), 2);
+        assert_eq!(restored, [new_row.id, model.items()[1].id]);
+        assert!(model.items()[0].pinned);
+        assert_eq!(model.items()[0].id, new_row.id);
+        assert_eq!(ShelfModel::load(state).unwrap().items(), model.items());
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
+    }
+
+    #[test]
+    fn only_the_returned_original_can_recover_a_pin_after_readding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original");
+        let away = dir.path().join("away");
+        fs::write(&path, "keep").unwrap();
+        let mut model = ShelfModel::in_memory();
+        model.add_paths([path.clone()]).unwrap();
+        model.toggle_pinned(0).unwrap();
+        let mut removed = model.detach(|_| true).unwrap();
+        let paths = HashSet::from([path.as_path()]);
+        model.add_paths([path.clone()]).unwrap();
+        removed.forget_readded(&paths);
+        assert!(!removed.is_empty());
+        assert_eq!(
+            model.restore(&mut removed, true).unwrap(),
+            [model.items()[0].id]
+        );
+        assert!(model.items()[0].pinned);
+
+        let mut removed = model.detach(|_| true).unwrap();
+        fs::rename(&path, away).unwrap();
+        fs::write(&path, "different").unwrap();
+        model.add_paths([path.clone()]).unwrap();
+        assert!(model.restore(&mut removed, true).unwrap().is_empty());
+        assert!(!model.items()[0].pinned);
+        removed.forget_readded(&paths);
+        assert!(removed.is_empty());
+        assert_eq!(fs::read_to_string(path).unwrap(), "different");
     }
 
     #[test]

@@ -1,15 +1,17 @@
 //! A single preview window layout for images, PDFs and text snippets.
 
-use super::{Ui, open_path, reveal_path};
+use super::{KeyboardAction, Ui, drag_source, keyboard_action, open_path, show_message};
 use gtk::prelude::*;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use uuid::Uuid;
 use yeet::i18n::tr;
+use yeet::model::ShelfItem;
 
 impl Ui {
-    pub(super) fn preview_path(&self, path: &Path) {
+    pub(super) fn preview_path(self: &Rc<Self>, path: &Path) {
         let model = self.model.borrow();
         let Some(index) = model
             .items()
@@ -20,7 +22,7 @@ impl Ui {
             return;
         };
         let title = super::rows::display_titles(model.items()).swap_remove(index);
-        let item = &model.items()[index];
+        let item = model.items()[index].clone();
         let source_uri = item.source_uri.clone();
         let snippet = item.managed;
         drop(model);
@@ -37,7 +39,11 @@ impl Ui {
                 } else {
                     tr("preview_image_invalid")
                 };
-                self.show_message(tr("preview_failed"), &format!("{title}\n\n{detail}"));
+                show_message(
+                    &self.shelf,
+                    tr("preview_failed"),
+                    &format!("{title}\n\n{detail}"),
+                );
                 return;
             };
             let image = gtk::Picture::for_paintable(&texture);
@@ -104,7 +110,8 @@ impl Ui {
                     Ok(text) => text,
                     Err(error) => {
                         eprintln!("yeet: preview unavailable for {}: {error}", path.display());
-                        self.show_message(
+                        show_message(
+                            &self.shelf,
                             tr("preview_failed"),
                             &format!("{title}\n\n{}", tr("preview_unreadable")),
                         );
@@ -113,7 +120,7 @@ impl Ui {
                 },
             };
             if text.is_empty() {
-                self.show_message(tr("empty_file"), &title);
+                show_message(&self.shelf, tr("empty_file"), &title);
                 return;
             }
             let view = gtk::TextView::new();
@@ -134,13 +141,13 @@ impl Ui {
             window.set_child(Some(&scroll));
         } else if cfg!(target_os = "windows") && is_program(path) {
             // Looking at a file must not run it.
-            reveal_path(path);
+            self.reveal_path(path);
             return;
         } else {
             open_path(path);
             return;
         }
-        configure_preview_window(&window);
+        configure_preview_window(&window, self, item);
         window.present();
     }
 }
@@ -154,6 +161,16 @@ fn picture(path: &Path, label: &str) -> gtk::Picture {
 }
 
 const TEXT_LIMIT: usize = 256 * 1024;
+
+// Only abbreviate the tooltip. The clipboard and preview need the full URL.
+pub(super) fn excerpt_line(line: &str, limit: usize) -> String {
+    let mut chars = line.chars();
+    let mut part = chars.by_ref().take(limit).collect::<String>();
+    if chars.next().is_some() {
+        part.push('…');
+    }
+    part
+}
 
 // A captured passage can start with the exact URL of another row. Include
 // the next lines on hover without reading a whole document or changing its
@@ -169,14 +186,7 @@ pub(super) fn text_excerpt(path: &Path) -> Option<String> {
     let lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
     let excerpt = lines
         .take(3)
-        .map(|line| {
-            let mut chars = line.chars();
-            let mut part = chars.by_ref().take(80).collect::<String>();
-            if chars.next().is_some() {
-                part.push('…');
-            }
-            part
-        })
+        .map(|line| excerpt_line(line, 80))
         .collect::<Vec<_>>()
         .join("\n");
     (!excerpt.is_empty()).then_some(excerpt)
@@ -263,14 +273,59 @@ fn is_program(path: &Path) -> bool {
         })
 }
 
-fn configure_preview_window(window: &gtk::Window) {
+fn has_selected_text(widget: gtk::Widget) -> bool {
+    widget
+        .downcast_ref::<gtk::TextView>()
+        .is_some_and(|view| view.buffer().has_selection())
+        || widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.selection_bounds().is_some())
+}
+
+fn copy_preview_item(window: &gtk::Window, item: &ShelfItem) {
+    if !item.is_available() {
+        show_message(window, tr("missing_file"), &item.display_name());
+    } else if !drag_source::copy_items(&[item], &window.clipboard()) {
+        show_message(window, tr("copy_failed"), &item.display_name());
+    }
+}
+
+fn configure_preview_window(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem) {
     window.set_accessible_role(gtk::AccessibleRole::Dialog);
     window.update_property(&[
         gtk::accessible::Property::Label(tr("preview")),
         gtk::accessible::Property::Description(tr("preview_help")),
-        gtk::accessible::Property::KeyShortcuts("Escape"),
+        gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
     ]);
     super::close_on_escape(window);
+
+    // The shelf selection may include other revisions, or change while the
+    // preview is open. Track the displayed item through a rename by its ID.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let model = Rc::downgrade(&ui.model);
+    keys.connect_key_pressed(move |controller, key, _, modifiers| {
+        if keyboard_action(key, modifiers) != Some(KeyboardAction::Copy) {
+            return glib::Propagation::Proceed;
+        }
+        let Some(window) = controller.widget().and_downcast::<gtk::Window>() else {
+            return glib::Propagation::Proceed;
+        };
+        if gtk::prelude::GtkWindowExt::focus(&window).is_some_and(has_selected_text) {
+            return glib::Propagation::Proceed;
+        }
+        let current = model.upgrade().and_then(|model| {
+            model
+                .borrow()
+                .items()
+                .iter()
+                .find(|item| item.id == opened.id)
+                .cloned()
+        });
+        copy_preview_item(&window, current.as_ref().unwrap_or(&opened));
+        glib::Propagation::Stop
+    });
+    window.add_controller(keys);
 }
 
 pub(super) fn is_image(path: &Path) -> bool {
@@ -403,6 +458,15 @@ fn cleanup_preview_file(path: &Path) {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn tooltips_mark_only_truncated_links_and_keep_whole_characters() {
+        let mut link = String::from("https://example.org/");
+        link.extend(std::iter::repeat_n('文', 95 - link.len()));
+        link.push('🍵');
+        assert_eq!(excerpt_line(&link, 96), link);
+        assert_eq!(excerpt_line(&format!("{link}?v=3"), 96), format!("{link}…"));
+    }
 
     #[test]
     fn an_excerpt_distinguishes_a_quote_starting_with_a_link_from_the_link_alone() {

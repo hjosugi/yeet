@@ -87,8 +87,8 @@ the updated extension and with it disabled. Restart Yeet after switching.
    click **Undo** on the shelf. If it hid, use `yeet --toggle` and Ctrl+Z.
 4. Put two test files on the shelf. Pin one, rename it in Files and check
    its new name on the shelf. Move it to the Trash. The other file should
-   still be usable. Undo the deletion in Files, then press Ctrl+Z on the
-   shelf within five minutes. The renamed file should return with its pin.
+   still be usable. Within five minutes of its removal, undo the deletion
+   in Files and press Ctrl+Z on the shelf. The renamed file should return with its pin.
    Pinning keeps the row after a drag. It does not back up the file.
 5. Drag a linked picture from Firefox to the shelf. Pin it and choose
    **Copy source link** from its context menu. Paste into an unsent draft,
@@ -104,6 +104,11 @@ the updated extension and with it disabled. Restart Yeet after switching.
 7. Pin two items. Turn off **Restore shelf at launch** and restart. Add a new test item
    to the empty shelf. Turn restore back on. The new item and your old
    pins should all be there now and after the next restart.
+8. Add two revisions of a picture from the same folder. Select the first
+   and press Ctrl+C. Open the second with Space, press Ctrl+C and paste into
+   a text editor. Check that the path is for the second picture. Back on
+   the shelf, right-click it and choose **Reveal in file manager**. Files
+   should select the second picture and the shelf should get out of the way.
 
 ## Global shortcut
 

@@ -60,15 +60,26 @@ width="$(sed -n 's/^WIDTH=//p' <<<"$geometry")"
 height="$(sed -n 's/^HEIGHT=//p' <<<"$geometry")"
 # Under Xvfb, GTK maps both menus and tooltips as separate windows. Keep
 # the pointer still long enough to catch a tooltip obscuring the menu.
-visible_windows() {
-  xdotool search --onlyvisible --pid "$pid" | wc -l
-}
 xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
-baseline="$(visible_windows)"
+baseline="$(xdotool search --onlyvisible --pid "$pid")"
+popup_windows() {
+  xdotool search --onlyvisible --pid "$pid" | grep -Fvx "$baseline" || true
+}
 xdotool mousemove --window "$window" 110 112 click 3
 sleep 1.5
-if (( $(visible_windows) != baseline + 1 )); then
+menu="$(popup_windows)"
+if [[ ! "$menu" =~ ^[0-9]+$ ]]; then
   echo "Expected only the row menu above the shelf, without a tooltip." >&2
+  exit 1
+fi
+# The bottom line can be the only place that distinguishes two revisions.
+# A menu opened near the top of the row must leave that line readable.
+row_y=$(( $(sed -n 's/^Y=//p' <<<"$geometry") + 122 ))
+menu_geometry="$(xdotool getwindowgeometry --shell "$menu")"
+menu_y="$(sed -n 's/^Y=//p' <<<"$menu_geometry")"
+menu_height="$(sed -n 's/^HEIGHT=//p' <<<"$menu_geometry")"
+if (( menu_y <= row_y && row_y < menu_y + menu_height )); then
+  echo "The menu covered the filename of the chosen row." >&2
   exit 1
 fi
 xdotool key Escape
@@ -91,9 +102,9 @@ done
 # A visible filename tooltip can be queried synchronously when changing
 # the selection count. Exercise that callback before clearing anything.
 xdotool key Home
-xdotool mousemove --window "$window" 110 112
+xdotool mousemove --window "$window" 110 128
 sleep 1.5
-if (( $(visible_windows) != baseline + 1 )); then
+if [[ ! "$(popup_windows)" =~ ^[0-9]+$ ]]; then
   echo "The filename tooltip did not return after closing the menu." >&2
   exit 1
 fi
@@ -141,5 +152,43 @@ for key in Home Up End Down; do
   wait_for_state "$work/original"
   sleep .15
 done
+
+cycle="restore-pin"
+# The pin jump button appears after GTK knows whether the list scrolls.
+# Undo must not leave a shorter viewport hiding the second line of the pin.
+xdotool key Home
+xdotool mousemove --window "$window" "$((width-75))" 70 click 1
+sleep .3
+grep -q '"pinned": true' "$state"
+touch "$work"/report-{01..12}.txt
+"$binary" "$work"/report-*.txt
+sleep .5
+[[ "$(grep -c '"id"' "$state")" == 14 ]]
+cp "$state" "$work/long"
+pin_position() {
+  xdotool mousemove --window "$window" "$((width-55))" 23 click 1
+  sleep .6
+  xdotool key shift+F10
+  sleep .3
+  # The menu is anchored to the focused row, so comparing Y also works
+  # with GTK themes that put the menu above it.
+  xdotool getwindowgeometry --shell "$(popup_windows)" | sed -n 's/^Y=//p'
+  xdotool key Escape
+  sleep .3
+}
+first="$(pin_position)"
+xdotool key Home
+xdotool mousemove --window "$window" "$((width-28))" "$((height-28))" click 1
+sleep .4
+[[ "$(grep -c '"id"' "$state")" == 1 ]]
+xdotool key ctrl+z
+wait_for_state "$work/long"
+sleep .4
+restored="$(pin_position)"
+echo "Pin position $first -> $restored"
+if [[ -z "$first" || "$first" != "$restored" ]]; then
+  echo "Jumping to the same pin after Undo shifted its row." >&2
+  exit 1
+fi
 kill -0 "$pid"
 echo "Repeated Undo preserved the process, files, shelf order and original selection."

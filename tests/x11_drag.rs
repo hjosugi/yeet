@@ -150,7 +150,7 @@ impl Receiver {
         .unwrap();
         wait_for("shelf to open", || self.visible(window));
         xdo(&format!(
-            "windowfocus --sync {window} sleep 0.4 mousemove --window {window} 128 60"
+            "windowfocus --sync {window} sleep 0.4 mousemove --window {window} 128 75"
         ));
         xdo("sleep 0.1 mousedown 1 sleep 0.15");
         for x in [-30, -80, -50] {
@@ -299,7 +299,7 @@ fn retry_an_unacknowledged_drop() {
     }
 
     // A successful send must also disarm the item itself if it was pinned.
-    xdo(&format!("mousemove --window {window} 326 61 click 1"));
+    xdo(&format!("mousemove --window {window} 326 75 click 1"));
     wait_for("pinning the text", || {
         ShelfModel::load(state.clone()).unwrap().items()[0].pinned
     });
@@ -313,7 +313,7 @@ fn retry_an_unacknowledged_drop() {
 
     // With no selection left after the send, remove the second row by
     // its button. Undo must focus that row, even on a long shelf.
-    xdo(&format!("mousemove --window {window} 365 111 click 1"));
+    xdo(&format!("mousemove --window {window} 365 127 click 1"));
     let only_note = || {
         let shelf = ShelfModel::load(state.clone()).unwrap();
         shelf.items().len() == 1 && shelf.items()[0].id == note_id
@@ -345,5 +345,17 @@ fn retry_an_unacknowledged_drop() {
     wait_for("unpinning the last row during the notice", || {
         let shelf = ShelfModel::load(state.clone()).unwrap();
         !shelf.items().iter().any(|item| item.pinned)
+    });
+
+    // Picking just the note must dismiss the previous mixed-file notice
+    // immediately. The bottom pin is back where it was before the notice.
+    xdo("key End sleep 0.4 key shift+Up ctrl+c sleep 0.6 key End sleep 0.4");
+    xdo(&format!("mousemove --window {window} 326 272 click 1"));
+    wait_for("the new selection to reclaim the notice area", || {
+        let shelf = ShelfModel::load(state.clone()).unwrap();
+        shelf
+            .items()
+            .iter()
+            .any(|item| item.id == note_id && item.pinned)
     });
 }
