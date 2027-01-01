@@ -113,11 +113,18 @@ impl Preview {
     }
 
     fn show_page(&self, page: gtk::Widget, items: &[ShelfItem]) {
-        if let Some(old) = self.content.first_child() {
-            self.content.remove(&old);
-        }
+        let old = self.content.first_child();
         page.set_vexpand(true);
         self.content.append(&page);
+        if let Some(old) = old {
+            // GTK can keep dispatching keys to the old widget until
+            // the next frame. Transfer focus before detaching it, but
+            // leave an active navigation button alone.
+            if old.is_focus() || old.focus_child().is_some() {
+                page.child_focus(gtk::DirectionType::TabForward);
+            }
+            self.content.remove(&old);
+        }
         self.show_hint();
         let opened = self.opened.borrow();
         let (prev, next) = image_neighbours(items, opened.id);

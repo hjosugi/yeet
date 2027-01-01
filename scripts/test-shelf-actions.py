@@ -417,7 +417,13 @@ def check(home, received):
         xdo("key", "Return", "sleep", "0.4", "key", "ctrl+c")
         expect_clipboard(bytes(files[0]))
         xdo("key", "Left")
-        opened_window(r"v3\.webp$")
+        preview = opened_window(r"v3\.webp$")
+        # Two keystrokes can arrive before the next frame. The first
+        # must not detach the widget that will receive the second.
+        for _ in range(4):
+            xdo("key", "--delay", "1", "Right", "Left", "ctrl+c", "sleep", "0.15")
+            assert xdo("getwindowname", preview).endswith(files[1].name)
+            expect_clipboard(bytes(files[1]))
         # The file manager can rename the open revision while the
         # preview is on screen. Its path must follow the same shelf ID.
         renamed = home / "配布用 v3.webp"
