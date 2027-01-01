@@ -1,5 +1,5 @@
 pkgname=yeet-shelf-git
-pkgver=0.7.9.r0.g7432d00
+pkgver=0.7.10.r0.g4df9ffc
 pkgrel=1
 pkgdesc='Native Yoink-style drag-and-drop shelf for Wayland and Windows (git)'
 arch=('x86_64')
