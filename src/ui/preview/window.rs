@@ -101,14 +101,10 @@ impl Preview {
         let item = current.as_ref().unwrap_or(&opened);
         if !item.is_available() {
             show_message(window, tr("missing_file"), &item.display_name());
-        } else if !drag_source::copy_items(&[item], &window.clipboard()) {
-            show_message(window, tr("copy_failed"), &item.display_name());
+        } else if let Some(message) = drag_source::copy_items(&[item], &window.clipboard()) {
+            self.copied(message);
         } else {
-            self.copied(tr(if item.managed {
-                "copied"
-            } else {
-                "path_copied"
-            }));
+            show_message(window, tr("copy_failed"), &item.display_name());
         }
     }
 
@@ -181,7 +177,7 @@ impl Preview {
             show_message(window, tr("missing_file"), &item.display_name());
             return;
         }
-        let title = rows::display_titles(items).swap_remove(index);
+        let title = rows::preview_title(items, index);
         let page = image_page(item, &title);
         window.set_title(Some(&title));
         self.opened.replace(item.clone());

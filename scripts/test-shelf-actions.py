@@ -264,6 +264,48 @@ def check_preview_return(home, app, shelf):
     wait_for("old preview returned with the shelf", lambda: visible() == base)
 
 
+def check_repeat_remove(home):
+    # A newly visible Undo must not move Pin underneath a second click
+    # at the same screen coordinates. Force large text on the left edge.
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"edge": "left", "auto_hide": False, "language": "english"})
+    )
+    files = [home / f"{i}.txt" for i in range(12)]
+    for path in files:
+        path.write_text(path.name)
+    state = home / "data/yeet/shelf.json"
+
+    def rows():
+        return json.loads(state.read_bytes())
+
+    css = home / "config/gtk-4.0/gtk.css"
+    css.parent.mkdir(parents=True)
+    css.write_text("window { font-size: 26px; }")
+    app = subprocess.Popen([sys.argv[1], *files], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        xdo("sleep", "0.6", "key", "Home", "ctrl+a", "sleep", "0.3")
+        rect = geometry(window)
+        before = rows()
+        assert rect["WIDTH"] > 400, "large-text fixture did not expand the shelf"
+        assert len(before) == len(files)
+        x = rect["X"] + rect["WIDTH"] - 35
+        y = rect["Y"] + 87
+        xdo("mousemove", str(x), str(y), "click", "1", "sleep", "0.4")
+        assert rows() == before[1:], "first click missed Remove"
+        xdo("mousemove", str(x), str(y), "sleep", "0.1", "click", "1", "sleep", "0.4")
+        assert rows() == before[2:], "second click missed Remove or changed a pin"
+        assert geometry(window) == rect, "Undo shifted the row controls"
+        xdo("key", "ctrl+z", "sleep", "0.3", "key", "ctrl+z")
+        wait_for("Undo lost order or pins", lambda: rows() == before)
+        assert all(path.read_text() == path.name for path in files)
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
 def check_saved_position(home):
     # Simulate returning from a wider display. Merely showing the shelf
     # should keep the position chosen on that display.
@@ -661,5 +703,7 @@ if __name__ == "__main__":
         check_folder(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_saved_position(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_repeat_remove(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_failed_writes(Path(directory))

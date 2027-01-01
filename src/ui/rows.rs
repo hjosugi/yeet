@@ -5,9 +5,9 @@ use super::drag_source::{drag_hint, offers_text};
 use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use uuid::Uuid;
 use yeet::i18n::tr;
@@ -75,6 +75,44 @@ fn same_names_use_just_enough_of_the_parent_path() {
             "readme",
         ]
     );
+}
+
+// A pin should still identify the chosen revision after the other copy
+// leaves the shelf. Derive the folder from today's path, never from an
+// old saved title or the private directory holding a snippet.
+fn qualified_title(item: &ShelfItem, title: &str) -> String {
+    if item.pinned
+        && !item.managed
+        && let Some(folder) = item.path.parent().and_then(Path::file_name)
+        && title == item.display_name()
+    {
+        return format!("{} · {title}", folder.to_string_lossy());
+    }
+    title.to_owned()
+}
+
+pub(super) fn preview_title(items: &[ShelfItem], index: usize) -> String {
+    qualified_title(&items[index], &display_titles(items)[index])
+}
+
+#[test]
+fn the_pinned_copy_keeps_its_folder_after_cleanup_and_restart() {
+    let mut items: Vec<ShelfItem> = serde_json::from_value(serde_json::json!([
+        {"path": "Work/Draft/report.txt"},
+        {"path": "Work/Final/report.txt", "pinned": true},
+        {"path": "private/note.txt", "managed": true, "pinned": true, "name": "Quote"}
+    ]))
+    .unwrap();
+    assert_eq!(preview_title(&items, 1), "Final · report.txt");
+    items.remove(0);
+    let saved = serde_json::to_vec(&items).unwrap();
+    let mut restored: Vec<ShelfItem> = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(preview_title(&restored, 0), "Final · report.txt");
+    assert_eq!(preview_title(&restored, 1), "Quote");
+    restored[0].path = "Work/Released/report.txt".into();
+    assert_eq!(preview_title(&restored, 0), "Released · report.txt");
+    restored[0].pinned = false;
+    assert_eq!(preview_title(&restored, 0), "report.txt");
 }
 
 // Wrapping hints belong only to the visible label, never a path, the
@@ -154,22 +192,59 @@ fn action_button(icon: &str) -> gtk::Button {
     button
 }
 
+// Both the label and the button descriptions follow the chosen revision.
+// Keep a separate display string because it has invisible wrapping hints.
+struct RowCaption {
+    title: String,
+    path: PathBuf,
+    label: gtk::Label,
+    preview: gtk::Button,
+    remove: gtk::Button,
+    rendered: RefCell<String>,
+}
+
+impl RowCaption {
+    fn update(&self, item: &ShelfItem) -> String {
+        let title = qualified_title(item, &self.title);
+        for button in [&self.preview, &self.remove] {
+            button.update_property(&[gtk::accessible::Property::Description(&title)]);
+        }
+        self.rendered.replace(row_title(item, title.clone()));
+        self.check_availability();
+        title
+    }
+
+    // Also check on interaction for filesystems without notifications.
+    fn check_availability(&self) {
+        let available = self.path.exists();
+        self.preview.set_sensitive(available);
+        let title = self.rendered.borrow();
+        if available {
+            self.label.set_text(title.as_str());
+        } else {
+            self.label
+                .set_text(&format!("{} · {title}", tr("missing_short")));
+        }
+    }
+}
+
 fn update_pin(
     row: &gtk::ListBoxRow,
     actions: &gtk::Box,
     pin: &gtk::Button,
-    title: &str,
+    caption: &RowCaption,
     item: &ShelfItem,
     temporary: bool,
 ) {
+    let title = caption.update(item);
     let name = if item.pinned {
         pin.add_css_class("pinned");
         actions.add_css_class("has-pin");
-        tr("item_pinned").replace("{name}", title)
+        tr("item_pinned").replace("{name}", &title)
     } else {
         pin.remove_css_class("pinned");
         actions.remove_css_class("has-pin");
-        title.to_owned()
+        title.clone()
     };
     row.update_property(&[gtk::accessible::Property::Label(&name)]);
     let description = format!("{title}\n{}", pin_details(item, temporary));
@@ -299,13 +374,6 @@ impl Ui {
         actions.add_css_class("row-actions");
         actions.set_accessible_role(gtk::AccessibleRole::Group);
         actions.update_property(&[gtk::accessible::Property::Label(tr("item_actions"))]);
-        let pin = self.pin_button(&row, &actions, item, title.clone());
-        for button in [&preview, &remove] {
-            button.update_property(&[gtk::accessible::Property::Description(&title)]);
-        }
-        for button in [&preview, &pin, &remove] {
-            actions.append(button);
-        }
         if self.settings.borrow().reduced_motion {
             actions.add_css_class("no-motion");
         }
@@ -313,35 +381,31 @@ impl Ui {
         content.append(&name);
         content.append(&actions);
         row.set_child(Some(&content));
-        // Also check on interaction for filesystems without notifications.
-        let update_name = {
-            let title = row_title(item, title);
-            let path = item.path.clone();
-            let preview = preview.clone();
-            move || {
-                let available = path.exists();
-                preview.set_sensitive(available);
-                if available {
-                    name.set_text(&title);
-                } else {
-                    name.set_text(&format!("{} · {title}", tr("missing_short")));
-                }
-            }
-        };
-        update_name();
+        let caption = Rc::new(RowCaption {
+            title,
+            path: item.path.clone(),
+            label: name,
+            preview: preview.clone(),
+            remove: remove.clone(),
+            rendered: RefCell::default(),
+        });
+        let pin = self.pin_button(&row, &actions, item, caption.clone());
+        for button in [&preview, &pin, &remove] {
+            actions.append(button);
+        }
         {
-            let check = update_name.clone();
+            let caption = caption.clone();
             let preview = preview.clone();
             row.connect_state_flags_changed(move |row, old| {
                 if !preview.is_sensitive()
                     && old.contains(gtk::StateFlags::BACKDROP)
                     && !row.state_flags().contains(gtk::StateFlags::BACKDROP)
                 {
-                    check();
+                    caption.check_availability();
                 }
             });
         }
-        attach_row_action_reveal(&row, &actions, update_name);
+        attach_row_action_reveal(&row, &actions, move || caption.check_availability());
         let accessible_description =
             format!("{tooltip}\n{}\n{}", tr("row_help"), tr("drag_result"));
         row.update_property(&[
@@ -378,7 +442,7 @@ impl Ui {
         row: &gtk::ListBoxRow,
         actions: &gtk::Box,
         item: &ShelfItem,
-        title: String,
+        caption: Rc<RowCaption>,
     ) -> gtk::Button {
         let id = item.id;
         let pin = action_button("view-pin-symbolic");
@@ -402,7 +466,7 @@ impl Ui {
             row,
             actions,
             &pin,
-            &title,
+            &caption,
             item,
             self.model.borrow().is_temporary(),
         );
@@ -429,7 +493,7 @@ impl Ui {
                 &row,
                 &actions,
                 pin,
-                &title,
+                &caption,
                 &model.items()[index],
                 model.is_temporary(),
             );

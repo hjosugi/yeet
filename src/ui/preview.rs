@@ -59,7 +59,7 @@ impl Ui {
             self.report_missing(path);
             return;
         }
-        let title = super::rows::display_titles(model.items()).swap_remove(index);
+        let title = super::rows::preview_title(model.items(), index);
         drop(model);
         let window = gtk::Window::builder()
             .title(&title)

@@ -480,8 +480,26 @@ fn clipboard_files(items: &[&ShelfItem]) -> gdk::ContentProvider {
     gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(uris))
 }
 
-pub(super) fn copy_items(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
-    copy_snippets(items, clipboard) || copy_files(items, clipboard)
+// Report what actually reached the clipboard. An image that cannot be
+// decoded may still be shared as a file.
+pub(super) fn copy_items(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> Option<&'static str> {
+    if let Some(message) = copy_snippets(items, clipboard) {
+        return Some(message);
+    }
+    if !copy_files(items, clipboard) {
+        return None;
+    }
+    Some(if mixed_files(items) {
+        tr("mixed_files")
+    } else if let [item] = items {
+        if item.managed {
+            tr("file_copied")
+        } else {
+            tr("path_copied")
+        }
+    } else {
+        tr("files_copied")
+    })
 }
 
 fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
@@ -501,23 +519,27 @@ fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
     true
 }
 
-fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
-    let Ok(Some(payload)) = selection_payload(items) else {
-        return false;
-    };
+fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> Option<&'static str> {
+    let payload = selection_payload(items).ok()??;
     if payload.mime_type.starts_with("text/")
         && let Ok(text) = std::str::from_utf8(&payload.bytes)
     {
         clipboard.set_text(text);
-        return true;
+        return Some(
+            if matches!(items, [item] if item.shortcut_uri().is_some()) {
+                tr("link_copied")
+            } else {
+                tr("text_copied")
+            },
+        );
     }
     if payload.mime_type.starts_with("image/")
         && let Ok(texture) = super::image::decode(&glib::Bytes::from_owned(payload.bytes))
     {
         clipboard.set_texture(&texture);
-        return true;
+        return Some(tr("image_copied"));
     }
-    false
+    None
 }
 
 fn snippet_drag_payload(item: &ShelfItem) -> std::io::Result<Option<MimePayload>> {

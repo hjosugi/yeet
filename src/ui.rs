@@ -77,6 +77,7 @@ pub struct Ui {
     hide_button: gtk::Button,
     clear_button: gtk::Button,
     undo_button: gtk::Button,
+    undo_slot: gtk::Stack,
     removals: RefCell<Vec<removal::Removal>>,
     missing_notice: gtk::Box,
     missing_name: gtk::Label,
@@ -86,6 +87,7 @@ pub struct Ui {
     clipboard_button: gtk::Button,
     notice: gtk::Label,
     notice_timer: Cell<Option<glib::SourceId>>,
+    height_before_notice: Cell<Option<i32>>,
     preferences_button: gtk::Button,
     revealer: gtk::Revealer,
     edges: RefCell<Vec<gtk::Window>>,
@@ -310,9 +312,13 @@ impl Ui {
         preferences.add_css_class("flat");
         let undo = gtk::Button::new();
         undo.add_css_class("flat");
-        undo.set_visible(false);
+        // Keep the row controls still when Undo appears. At large text
+        // sizes a second click on Remove could otherwise land on Pin.
+        let undo_slot = gtk::Stack::new();
+        undo_slot.add_named(&gtk::Box::default(), Some("empty"));
+        undo_slot.add_named(&undo, Some("undo"));
         footer.append(&count);
-        footer.append(&undo);
+        footer.append(&undo_slot);
         footer.append(&hide);
         footer.append(&clipboard);
         footer.append(&preferences);
@@ -369,6 +375,7 @@ impl Ui {
             hide_button: hide.clone(),
             clear_button: clear.clone(),
             undo_button: undo.clone(),
+            undo_slot,
             removals: RefCell::default(),
             missing_notice,
             missing_name,
@@ -378,6 +385,7 @@ impl Ui {
             clipboard_button: clipboard.clone(),
             notice,
             notice_timer: Cell::new(None),
+            height_before_notice: Cell::new(None),
             preferences_button: preferences.clone(),
             revealer,
             edges: RefCell::new(Vec::new()),
@@ -1096,17 +1104,9 @@ impl Ui {
         if items.is_empty() {
             return;
         }
-        let result = if !drag_source::copy_items(&items, &display.clipboard()) {
-            "copy_failed"
-        } else if drag_source::mixed_files(&items) {
-            "mixed_files"
-        } else if items.len() == 1 && items[0].shortcut_uri().is_some() {
-            "link_copied"
-        } else {
-            "copied"
-        };
+        let result = drag_source::copy_items(&items, &display.clipboard());
         drop(model);
-        self.show_notice(tr(result));
+        self.show_notice(result.unwrap_or_else(|| tr("copy_failed")));
     }
 
     fn first_selected_index(&self) -> Option<usize> {
@@ -1194,7 +1194,7 @@ impl Ui {
                 self.restore_original.grab_focus();
             } else if self.restore_empty.is_visible() {
                 self.restore_empty.grab_focus();
-            } else if self.undo_button.get_visible() {
+            } else if self.undo_button.is_child_visible() {
                 self.undo_button.grab_focus();
             } else {
                 self.list.grab_focus();
@@ -1402,6 +1402,16 @@ impl Ui {
         if let Some(timer) = self.notice_timer.take() {
             timer.remove();
         }
+        // GTK keeps the minimum height forced by a wrapped message.
+        // Give it back when the message leaves, unless the user has
+        // independently enlarged the shelf above that minimum.
+        if let Some(before) = self.height_before_notice.take() {
+            let (width, height) = self.shelf.default_size();
+            if height > before && height <= self.shelf.measure(gtk::Orientation::Vertical, width).0
+            {
+                self.shelf.set_default_height(before);
+            }
+        }
         let temporary = self.model.borrow().is_temporary();
         self.notice.set_visible(temporary);
         if temporary {
@@ -1421,6 +1431,8 @@ impl Ui {
             return;
         }
         self.reset_notice();
+        self.height_before_notice
+            .set(Some(self.shelf.default_height()));
         self.notice.set_text(message);
         self.notice.set_visible(true);
         let weak = Rc::downgrade(self);

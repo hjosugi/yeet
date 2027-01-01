@@ -1,5 +1,5 @@
-//! Preferences take effect after being saved, including when the dialog
-//! is reopened in a different language.
+//! Preferences take effect after being saved. Changing language replaces
+//! the controls in place so the dialog stays where the user put it.
 
 use super::{Ui, apply_shelf_opacity, apply_theme, close_on_escape};
 use crate::platform;
@@ -15,18 +15,20 @@ const MAX_DIALOG_CONTENT: i32 = 720;
 
 impl Ui {
     pub(super) fn show_settings(self: &Rc<Self>) {
-        self.present_settings(false);
-    }
-
-    fn present_settings(self: &Rc<Self>, focus_language: bool) {
         self.cancel_pending_hide();
         let window = gtk::Window::builder()
-            .title(tr("settings_title"))
             .default_width(380)
             .resizable(false)
             .transient_for(&self.shelf)
             .modal(true)
             .build();
+        close_on_escape(&window);
+        self.populate_settings(&window, false);
+        window.present();
+    }
+
+    fn populate_settings(self: &Rc<Self>, window: &gtk::Window, focus_language: bool) {
+        window.set_title(Some(tr("settings_title")));
         let grid = gtk::Grid::builder()
             .row_spacing(14)
             .column_spacing(18)
@@ -173,6 +175,14 @@ impl Ui {
             .max_content_height(MAX_DIALOG_CONTENT)
             .child(&viewport)
             .build();
+        // A change of just one line can cause the window manager to move
+        // the dialog by a title bar on every language switch. Keep the
+        // existing viewport and scroll translated rows into view.
+        if let Some(previous) = window.child() {
+            let height = previous.height().min(MAX_DIALOG_CONTENT);
+            scroll.set_max_content_height(height);
+            scroll.set_min_content_height(height);
+        }
         window.set_child(Some(&scroll));
 
         // Apply on the next removal, so changing this switch on an
@@ -289,13 +299,10 @@ impl Ui {
                 ui.apply_language();
                 ui.refresh();
                 if let Some(window) = previous.upgrade() {
-                    window.close();
-                    ui.present_settings(true);
+                    ui.populate_settings(&window, true);
                 }
             },
         );
-        close_on_escape(&window);
-        window.present();
         // The translated controls can have different heights. Follow
         // the selector itself instead of reusing an old scroll offset.
         if focus_language {

@@ -271,8 +271,9 @@ impl Ui {
             self.empty.set_visible(!in_center);
             self.update_edge_hints();
         }
-        self.undo_button
-            .set_visible(next.is_some() && !ready && !in_center);
+        let show_undo = next.is_some() && !ready && !in_center;
+        self.undo_slot
+            .set_visible_child_name(if show_undo { "undo" } else { "empty" });
         self.missing_notice.set_visible(missing.is_some());
         self.missing_hint.set_visible(!ready);
         self.restore_original.set_visible(ready);
