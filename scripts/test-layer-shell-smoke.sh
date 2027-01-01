@@ -28,6 +28,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [[ "$binary" == *.AppImage ]]; then
+  # A missing .DirIcon is only a warning during packaging. Check the
+  # published layout, since a valid AppDir alone doesn't guarantee it.
+  (cd "$runtime" && env -u APPIMAGE_EXTRACT_AND_RUN "$binary" --appimage-extract .DirIcon)
+  cmp "$(dirname "$script")/../assets/icons/yeet-256.png" "$runtime/squashfs-root/.DirIcon"
+fi
+
 socket=""
 ipc_socket=""
 for _ in $(seq 1 100); do

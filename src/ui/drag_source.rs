@@ -41,6 +41,15 @@ fn drag_request<'a>(
 }
 
 #[cfg(not(target_os = "windows"))]
+fn file_list(items: &[&ShelfItem]) -> gdk::ContentProvider {
+    let files: Vec<_> = items
+        .iter()
+        .map(|item| gio::File::for_path(&item.path))
+        .collect();
+    gdk::ContentProvider::for_value(&gdk::FileList::from_array(&files).to_value())
+}
+
+#[cfg(not(target_os = "windows"))]
 fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
     let payload = selection_payload(items).ok().flatten();
     let mut providers = Vec::new();
@@ -49,12 +58,7 @@ fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
     // can save that selection directly as a text document.
     let joined_text = cfg!(target_os = "linux") && items.len() > 1 && payload.is_some();
     if !joined_text {
-        let files: Vec<_> = items
-            .iter()
-            .map(|item| gio::File::for_path(&item.path))
-            .collect();
-        let file_list = gdk::FileList::from_array(&files);
-        providers.push(gdk::ContentProvider::for_value(&file_list.to_value()));
+        providers.push(file_list(items));
     }
     if let Some(payload) = payload
         && (items.len() == 1 || joined_text)
@@ -137,7 +141,7 @@ fn drag_out(ui: &Rc<Ui>, source_id: Option<Uuid>) {
     );
     ui.drag_active.set(false);
     match taken {
-        Ok(true) => ui.detach(|item| !item.pinned && ids.contains(&item.id)),
+        Ok(true) => ui.finish_drop(&ids),
         Ok(false) => {}
         Err(error) => eprintln!("yeet: drag failed: {error}"),
     }
@@ -243,8 +247,7 @@ pub(super) fn add_drag_source(
             );
             let ids = active_ids.take();
             if completion.accepted() {
-                let ids: HashSet<_> = ids.into_iter().collect();
-                ui.detach(|item| !item.pinned && ids.contains(&item.id));
+                ui.finish_drop(&ids.into_iter().collect());
             }
             ui.refresh();
             ui.hide_after_removal();
@@ -259,18 +262,17 @@ struct MimePayload {
     bytes: Vec<u8>,
 }
 
+pub(super) fn offers_text(item: &ShelfItem) -> bool {
+    item.shortcut_uri().is_some() || snippet_mime_type(item).as_deref() == Some("text/plain")
+}
+
 /// Offer plain text for a group only when every item is a text selection
 /// or a URL. Files and images must never be read as snippets of text.
 fn selection_payload(items: &[&ShelfItem]) -> std::io::Result<Option<MimePayload>> {
     if let [item] = items {
         return snippet_drag_payload(item);
     }
-    if items.is_empty()
-        || !items.iter().all(|item| {
-            item.source_uri.is_some()
-                || (item.managed && snippet_mime_type(item).as_deref() == Some("text/plain"))
-        })
-    {
+    if items.is_empty() || !items.iter().all(|item| offers_text(item)) {
         return Ok(None);
     }
     let mut bytes = Vec::new();
@@ -278,7 +280,7 @@ fn selection_payload(items: &[&ShelfItem]) -> std::io::Result<Option<MimePayload
         if index != 0 {
             bytes.push(b'\n');
         }
-        if let Some(uri) = &item.source_uri {
+        if let Some(uri) = item.shortcut_uri() {
             bytes.extend_from_slice(uri.as_bytes());
         } else {
             bytes.extend(fs::read(&item.path)?);
@@ -288,6 +290,51 @@ fn selection_payload(items: &[&ShelfItem]) -> std::io::Result<Option<MimePayload
         mime_type: "text/plain".into(),
         bytes,
     }))
+}
+
+// A mixed selection is a file transfer. A text editor or mail composer must
+// never receive Yeet's private storage paths as a plain-text alternative.
+fn clipboard_paths(items: &[&ShelfItem]) -> Option<String> {
+    items.iter().all(|item| !item.managed).then(|| {
+        items
+            .iter()
+            .map(|item| item.path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clipboard_files(items: &[&ShelfItem]) -> gdk::ContentProvider {
+    if let Some(text) = clipboard_paths(items) {
+        return gdk::ContentProvider::new_union(&[
+            file_list(items),
+            gdk::ContentProvider::for_value(&text.to_value()),
+        ]);
+    }
+    // GDK automatically serializes a typed FileList as text/plain on
+    // Wayland. Offer the file URIs explicitly to avoid that conversion.
+    let mut uris = String::new();
+    for item in items {
+        uris.push_str(&gio::File::for_path(&item.path).uri());
+        uris.push_str("\r\n");
+    }
+    gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(uris))
+}
+
+pub(super) fn copy_files(items: &[&ShelfItem], clipboard: &gdk::Clipboard) {
+    // Explorer pastes CF_HDROP, which GTK's clipboard does not offer.
+    #[cfg(target_os = "windows")]
+    let result = {
+        let _ = clipboard;
+        let paths: Vec<_> = items.iter().map(|item| item.path.clone()).collect();
+        crate::platform::win32_dnd::copy_to_clipboard(&paths, clipboard_paths(items).as_deref())
+    };
+    #[cfg(not(target_os = "windows"))]
+    let result = clipboard.set_content(Some(&clipboard_files(items)));
+    if let Err(error) = result {
+        eprintln!("yeet: copy failed: {error}");
+    }
 }
 
 pub(super) fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
@@ -310,7 +357,7 @@ pub(super) fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) ->
 }
 
 fn snippet_drag_payload(item: &ShelfItem) -> std::io::Result<Option<MimePayload>> {
-    if let Some(uri) = &item.source_uri {
+    if let Some(uri) = item.shortcut_uri() {
         return Ok(Some(MimePayload {
             mime_type: "text/plain".into(),
             bytes: uri.as_bytes().to_vec(),
@@ -447,6 +494,81 @@ mod tests {
         let payload = snippet_drag_payload(&item).unwrap().unwrap();
         assert_eq!(payload.mime_type, "text/plain");
         assert_eq!(payload.bytes, address.as_bytes());
+    }
+
+    #[test]
+    fn only_user_files_can_offer_paths_as_clipboard_text_in_shelf_order() {
+        let [a, b, image, link] = [
+            ("first.txt", false),
+            ("second.txt", false),
+            ("private.png", true),
+            ("private.url", true),
+        ]
+        .map(|(path, managed)| {
+            serde_json::from_value(serde_json::json!({"path":path, "managed":managed})).unwrap()
+        });
+        assert_eq!(
+            clipboard_paths(&[&a, &b]).as_deref(),
+            Some("first.txt\nsecond.txt")
+        );
+        for group in [[&a, &image], [&image, &link], [&link, &b], [&image, &image]] {
+            assert_eq!(clipboard_paths(&group), None);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let formats = clipboard_files(&group)
+                    .formats()
+                    .union_serialize_mime_types();
+                assert!(formats.contain_mime_type("text/uri-list"));
+                assert!(
+                    !formats
+                        .mime_types()
+                        .iter()
+                        .any(|mime| mime.starts_with("text/plain")),
+                    "{formats:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_source_is_never_the_payload_or_part_of_a_text_group() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("shelf.json");
+        let mut model = yeet::model::ShelfModel::empty(state.clone());
+        let png = include_bytes!("../../assets/icons/yeet-16.png");
+        let address = "https://example.org/search";
+        model.add_remote_uri(address).unwrap();
+        model
+            .add_png(png, (16, 16), Some(address.into()), true)
+            .unwrap();
+        let restored = yeet::model::ShelfModel::load(state).unwrap();
+        let [image, link] = restored.items() else {
+            panic!("expected both the picture and the link");
+        };
+        let payload = selection_payload(&[image]).unwrap().unwrap();
+        assert_eq!(payload.mime_type, "image/png");
+        assert_eq!(payload.bytes, png);
+
+        #[cfg(not(target_os = "windows"))]
+        // Mail clients can choose the file list even when image/png is available.
+        for items in [vec![image], vec![image, link], vec![link, image]] {
+            let provider = drag_content(&items);
+            assert!(!provider.formats().contains_type(String::static_type()));
+            assert_eq!(
+                provider.formats().contain_mime_type("image/png"),
+                items.len() == 1
+            );
+            let files = provider
+                .value(gdk::FileList::static_type())
+                .unwrap()
+                .get::<gdk::FileList>()
+                .unwrap()
+                .files();
+            assert_eq!(files.len(), items.len());
+            for (file, item) in files.iter().zip(items) {
+                assert_eq!(file.path().as_deref(), Some(item.path.as_path()));
+            }
+        }
     }
 
     #[test]

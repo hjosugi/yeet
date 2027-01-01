@@ -60,7 +60,7 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libgtk-4-dev libwayland-dev wayland-protocols
-          meson ninja-build sway xvfb weston
+          meson ninja-build sway xvfb weston xdotool
           patchelf desktop-file-utils librsvg2-dev libgdk-pixbuf-2.0-dev file
       - name: Build gtk4-layer-shell
         shell: bash
@@ -83,6 +83,8 @@ jobs:
         run: cargo build --release --locked
       - name: Release metadata consistency
         run: bash scripts/check-release-metadata.sh
+      - name: Exercise repeated Undo and selection after clearing
+        run: bash scripts/test-shelf-undo.sh ./target/release/yeet
       - name: Launch smoke test
         shell: bash
         run: |

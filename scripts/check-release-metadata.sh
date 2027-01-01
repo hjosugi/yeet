@@ -37,8 +37,6 @@ root_lock_version="$(
 
 assert_contains packaging/nix/default.nix "  version = \"$version\";"
 assert_contains packaging/windows/yeet.iss "  #define MyAppVersion \"$version\""
-assert_contains packaging/linux/yeet.1 \
-  ".TH YEET 1 \"December 2026\" \"Yeet $version\" \"User Commands\""
 assert_contains README.md "version=$version"
 assert_contains README.ja.md "version=$version"
 assert_contains docs/windows-release.md "\$version = \"$version\""
@@ -50,6 +48,17 @@ appstream_version="$(
 )"
 [[ "$appstream_version" == "$version" ]] ||
   fail "AppStream newest release is $appstream_version, expected $version"
+
+release_month="$(LC_ALL=C python3 - <<'PY'
+from datetime import date
+from xml.etree import ElementTree
+
+release = ElementTree.parse("packaging/linux/io.github.hjosugi.Yeet.metainfo.xml").find("releases/release")
+print(date.fromisoformat(release.attrib["date"]).strftime("%B %Y"))
+PY
+)"
+assert_contains packaging/linux/yeet.1 \
+  ".TH YEET 1 \"$release_month\" \"Yeet $version\" \"User Commands\""
 
 grep -Fq "targets Yeet $version." docs/release-checklist.md ||
   fail "release checklist does not target $version"

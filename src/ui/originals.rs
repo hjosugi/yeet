@@ -449,7 +449,14 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn move_after_saving_a_rename_keeps_the_original_even_when_both_names_are_reused() {
+    fn move_after_saving_a_rename_keeps_the_original_with_or_without_name_reuse() {
+        for reuse_names in [false, true] {
+            check_second_move(reuse_names);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_second_move(reuse_names: bool) {
         use yeet::model::ShelfModel;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
@@ -465,14 +472,19 @@ mod tests {
         let mut expected = model.items()[0].clone();
         let mut tracked = watch(&a);
         fs::rename(&a, &b).unwrap();
-        fs::write(&a, "unrelated").unwrap();
+        if reuse_names {
+            fs::write(&a, "unrelated").unwrap();
+        }
         tracked.changed(a, Some(b.clone()), Event::Renamed);
         let changes = tracked.changes();
         assert!(model.update_originals(&changes, true).unwrap().is_empty());
 
         // The second move happens before the UI refresh, without an event.
         fs::rename(&b, &c).unwrap();
-        fs::write(&b, "another file").unwrap();
+        if reuse_names {
+            fs::write(&b, "another file").unwrap();
+        }
+        assert!(!model.items()[0].is_available());
         let moved = tracked.follow_moves(&changes);
         assert!(tracked.recheck_moves(&moved, model.items()));
         assert!(!tracked.recheck_moves(&moved, model.items()));
@@ -482,6 +494,42 @@ mod tests {
         let moved = tracked.follow_moves(&changes);
         assert!(!tracked.recheck_moves(&moved, model.items()));
         expected.path = c;
+        assert_eq!(ShelfModel::load(state).unwrap().items(), [expected]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trash_between_a_rename_and_its_watch_only_allows_restoring_the_original() {
+        use yeet::model::ShelfModel;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let draft = dir.join("draft");
+        let renamed = dir.join("revised");
+        let trash = dir.join(".Trash-1000/files/revised");
+        fs::create_dir_all(trash.parent().unwrap()).unwrap();
+        fs::write(&draft, "original").unwrap();
+        let state = dir.join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_paths([draft.clone()]).unwrap();
+        model.toggle_pinned(0).unwrap();
+        let mut tracked = watch(&draft);
+        fs::rename(&draft, &renamed).unwrap();
+        tracked.changed(draft, Some(renamed.clone()), Event::Renamed);
+        let changes = tracked.changes();
+        assert!(model.update_originals(&changes, true).unwrap().is_empty());
+        let expected = model.items()[0].clone();
+
+        fs::rename(&renamed, &trash).unwrap();
+        fs::write(&renamed, "other").unwrap();
+        assert!(!expected.is_available());
+        let moved = tracked.follow_moves(&changes);
+        assert!(tracked.recheck_moves(&moved, model.items()));
+        let mut removed = model.update_originals(&tracked.changes(), true).unwrap();
+        assert!(ShelfModel::load(state.clone()).unwrap().is_empty());
+        assert!(model.restore(&mut removed, true).unwrap().is_empty());
+        fs::rename(&renamed, dir.join("other")).unwrap();
+        fs::rename(trash, &renamed).unwrap();
+        assert_eq!(model.restore(&mut removed, true).unwrap(), [expected.id]);
         assert_eq!(ShelfModel::load(state).unwrap().items(), [expected]);
     }
 

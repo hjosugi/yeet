@@ -113,7 +113,8 @@ away by a drag ending.
 - An item is a **URL list entry**: local file/dir URL, or a *snippet*
   (text/image dropped from an app) materialized as a temp file.
 - By default an existing path, web URL or identical text selection is
-  highlighted when added again.
+  highlighted when added again. Two pictures are duplicates only if both
+  the saved PNG bytes and the source address match.
 - Rows show an icon or thumbnail and a two-line name. Long names keep
   their ends so that revision labels and extensions are still visible.
   Matching file names also show the parent folder.
@@ -128,6 +129,11 @@ away by a drag ending.
   each advertised format in turn and finish the drop once. Firefox can
   return an empty stream for the first spelling. Leave file lists, images
   and typed string offers to GTK when no fallback is needed.
+- Firefox can offer both a web address and the pixels of a picture.
+  When a drop contains `text/x-moz-url` and an image format, prefer PNG,
+  then try the other offered image formats. A real local file list or
+  multiple links take precedence over a preview. Never fetch the URL.
+  Keep the address for attribution. Only a shortcut uses it as its payload.
 
 ### Drag out
 
@@ -141,15 +147,21 @@ away by a drag ending.
   missing originals, so losing a pin mid-gesture cannot enable a move.
 - A cancelled drag keeps all entries. A recipient can acknowledge a drop
   before opening the files, or cancel a conflict dialog later. Detach
-  unpinned entries as one batch on acceptance. Keep their managed files
-  for five minutes, or until normal shutdown, so the recipient can read
-  them. Ctrl+Z restores entries at their original positions while those
+  unpinned entries as one batch on acceptance. A mail client may read the
+  file only when sending. Keep managed files readable for up to 24 hours
+  after the last accepted drag or until normal shutdown. Only clean up
+  files after both that hold and the five-minute undo period have ended.
+  Ctrl+Z restores entries at their original positions while those
   paths exist. It never reverses file operations. Missing paths stay in
   the same undo entry until expiry, so undoing a move in Files allows a retry.
 - A group containing only text snippets or web links offers one joined
   text selection on Linux. Adding several file URIs to that offer makes
   Firefox repeat the entire selection for every URI. File and mixed
   groups still use the file list.
+- On Wayland, GDK can advertise a typed clipboard file list as plain text
+  containing local paths. When the selection includes managed snippets
+  and requires a file transfer, offer explicit file URIs to file managers.
+  Copying a single picture or a group of text and links still copies the content.
 - The same recovery window applies to removing rows and clearing unpinned
   items. After removal or a handoff the empty shelf shows Undo for five
   seconds. The recipient keeps focus for any conflict prompt. CLI clear

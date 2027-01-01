@@ -1,6 +1,7 @@
 //! Shelf rows and their per-item actions. Callbacks use the stable item
 //! identity even if a later drop inserts a new row before this one.
 
+use super::drag_source::offers_text;
 use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, reveal_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
@@ -124,7 +125,15 @@ impl Ui {
         // Caps only the *requested* width, so a long name never widens the
         // shelf while still expanding into whatever the row has spare.
         name.set_max_width_chars(12);
-        let tooltip = if item.managed {
+        let tooltip = if offers_text(item) {
+            format!("{title}\n{}", tr("copy_to_body"))
+        } else if let Some(source) = item.source_uri.as_deref() {
+            format!(
+                "{title}\n{}\n{}",
+                source.chars().take(96).collect::<String>(),
+                tr("source_hint")
+            )
+        } else if item.managed {
             title.clone()
         } else {
             item.path.display().to_string()
@@ -171,9 +180,9 @@ impl Ui {
         }
         let can_preview = is_text(&item.path) || is_pdf(&item.path) || is_image(&item.path);
         let preview = if can_preview {
-            row_button("view-reveal-symbolic", tr("preview_item"), "Space or Enter")
+            row_button("view-reveal-symbolic", tr("preview_item"), "Space Enter")
         } else {
-            row_button("document-open-symbolic", tr("open"), "Space or Enter")
+            row_button("document-open-symbolic", tr("open"), "Space Enter")
         };
         let remove = row_button("window-close-symbolic", tr("remove_item"), "Delete");
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -200,6 +209,12 @@ impl Ui {
             // extension to splitting the letters of the extension itself.
             // Keep the path, tooltip and accessible name unchanged.
             let title = match title.rsplit_once('.') {
+                _ if item.mime_type.as_deref() == Some("image/png")
+                    && title.starts_with("image-") =>
+                {
+                    // Let the dimensions stay together at large text scales.
+                    title.replacen("image-", "image-\u{200b}", 1)
+                }
                 Some((stem, suffix))
                     if !item.managed && !stem.is_empty() && (1..=8).contains(&suffix.len()) =>
                 {
@@ -234,18 +249,15 @@ impl Ui {
         }
         attach_row_action_reveal(&row, &actions, update_name);
         let accessible_name = if item.pinned {
-            format!("{title}, pinned")
+            tr("item_pinned").replace("{name}", &title)
         } else {
             title
         };
-        let accessible_description = format!(
-            "{}. Space or Enter previews, Ctrl+C copies, and Delete removes this item.",
-            tooltip
-        );
+        let accessible_description = format!("{tooltip}\n{}", tr("row_help"));
         row.update_property(&[
             gtk::accessible::Property::Label(&accessible_name),
             gtk::accessible::Property::Description(&accessible_description),
-            gtk::accessible::Property::KeyShortcuts("Space Enter Ctrl+C Delete"),
+            gtk::accessible::Property::KeyShortcuts("Space Enter Ctrl+C Delete Shift+F10"),
         ]);
         row.update_relation(&[
             gtk::accessible::Relation::PosInSet((index + 1) as i32),
@@ -279,7 +291,7 @@ impl Ui {
             let ui = self.clone();
             remove.connect_clicked(move |_| ui.remove_item(id));
         }
-        attach_context_menu(&content, self, item.id);
+        attach_context_menu(&row, &content, self, item.id);
         add_drag_source(&content, self, Some(item.id));
         row
     }
@@ -412,7 +424,7 @@ pub(super) fn item_icon(path: &Path) -> gtk::Widget {
     image.upcast()
 }
 
-fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid) {
+fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id: Uuid) {
     // Build a menu only for the row the user actually opens. Hundreds
     // of shelf rows should not mean hundreds of hidden popovers.
     let ui = Rc::downgrade(ui);
@@ -446,8 +458,17 @@ fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid) {
         };
         if count > 1 {
             let owner = ui.clone();
-            action(&format!("{} ({count})", tr("copy_selection")))
-                .connect_clicked(move |_| owner.copy_selected());
+            let selected = ui.selected.borrow();
+            let text = ui
+                .model
+                .borrow()
+                .items()
+                .iter()
+                .filter(|item| selected.contains(&item.id))
+                .all(offers_text);
+            drop(selected);
+            let copy = tr(if text { "copy_text" } else { "copy_files" });
+            action(&format!("{copy} ({count})")).connect_clicked(move |_| owner.copy_selected());
             action(&format!("{} ({count})", tr("remove_item")))
                 .connect_clicked(move |_| ui.remove_selected());
         } else {
@@ -466,12 +487,29 @@ fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid) {
             });
             let item = row.path.clone();
             action(tr("reveal")).connect_clicked(move |_| reveal_path(&item));
-            let copy = action(tr(if row.managed {
-                "copy_content"
-            } else {
+            let copy = action(tr(if !row.managed {
                 "copy_path"
+            } else if row.shortcut_uri().is_some() {
+                "copy_link"
+            } else if offers_text(&row) {
+                "copy_text"
+            } else if row.mime_type.as_deref() == Some("image/png") {
+                "copy_image"
+            } else {
+                "copy_content"
             }));
             copy.set_sensitive(exists);
+            if row.shortcut_uri().is_none()
+                && let Some(source) = row.source_uri.clone()
+            {
+                let source_button = action(tr("copy_source"));
+                source_button.set_tooltip_text(Some(&source));
+                source_button.connect_clicked(move |_| {
+                    if let Some(display) = gdk::Display::default() {
+                        display.clipboard().set_text(&source);
+                    }
+                });
+            }
             let owner = ui.clone();
             copy.connect_clicked(move |_| {
                 if row.managed {
@@ -488,6 +526,22 @@ fn attach_context_menu(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>, id: Uuid) {
         popover.connect_closed(|popover| popover.unparent());
         popover.popup();
     };
+    let keys = gtk::EventControllerKey::new();
+    let on_key = show.clone();
+    keys.connect_key_pressed(move |controller, key, _, modifiers| {
+        if (key == gdk::Key::Menu
+            || (key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK)))
+            && let Some(row) = controller.widget()
+            && row.has_focus()
+        {
+            let x = f64::from(row.width()) / 3.0;
+            let y = f64::from(row.height()) / 2.0;
+            on_key(Some(row), x, y);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    row.add_controller(keys);
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
     let on_click = show.clone();

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Exercise the release of the mouse button itself. Calling restore_last()
+# directly misses GTK tearing down the controller of the clicked widget.
+set -euo pipefail
+
+binary="$(realpath "${1:-./target/release/yeet}")"
+if [[ "${2:-}" != --isolated ]]; then
+  unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+  export XDG_CURRENT_DESKTOP=X11 XDG_SESSION_TYPE=x11
+  exec xvfb-run -a dbus-run-session -- bash "$0" "$binary" --isolated
+fi
+
+work="$(mktemp -d)"
+pid=""
+cleanup() {
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+export HOME="$work" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
+export XDG_RUNTIME_DIR="$work" XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state"
+export YEET_BACKEND=x11 GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none
+export GSETTINGS_BACKEND=memory LC_ALL=C.UTF-8 G_DEBUG=fatal-criticals
+state="$XDG_DATA_HOME/yeet/shelf.json"
+printf 'one\n' > "$work/first.txt"
+printf 'two\n' > "$work/写真.txt"
+"$binary" "$work/first.txt" "$work/写真.txt" &
+pid=$!
+
+wait_for_state() {
+  local expected="$1"
+  for _ in {1..100}; do
+    kill -0 "$pid"
+    if [[ -f "$state" ]] && cmp -s "$expected" "$state"; then
+      return
+    fi
+    sleep .05
+  done
+  echo "Shelf did not reach $(basename "$expected") on cycle $cycle" >&2
+  cat "$state" >&2
+  exit 1
+}
+
+if ! window="$(timeout 30s xdotool search --sync --onlyvisible --name '^Yeet$' | head -1)"; then
+  echo "No shelf window appeared." >&2
+  xdotool search --name '.*' getwindowname %@ >&2 || true
+  exit 1
+fi
+xdotool windowfocus --sync "$window"
+sleep .4
+grep -q 'first.txt' "$state"
+grep -q '写真.txt' "$state"
+cp "$state" "$work/original"
+printf '[]' > "$work/empty"
+geometry="$(xdotool getwindowgeometry --shell "$window")"
+width="$(sed -n 's/^WIDTH=//p' <<<"$geometry")"
+height="$(sed -n 's/^HEIGHT=//p' <<<"$geometry")"
+# A visible filename tooltip can be queried synchronously when changing
+# the selection count. Exercise that callback before clearing anything.
+xdotool key Home
+xdotool mousemove --window "$window" 110 112
+sleep 1.5
+xdotool key Down
+kill -0 "$pid"
+xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
+for cycle in {1..8}; do
+  xdotool key ctrl+a Delete
+  wait_for_state "$work/empty"
+  sleep .15
+  xdotool mousemove --window "$window" "$((width/2))" "$((height/2))" click 1
+  wait_for_state "$work/original"
+  sleep .15
+done
+# Clearing with a single row selected should not select the entire shelf
+# on restore. Delete must still remove only that one row.
+# Exercise both boundaries. When the focused row is already at the edge,
+# moving to it must still collapse the selection.
+mapfile -t paths < <(grep '"path"' "$work/original")
+for key in Home Up End Down; do
+  cycle="selection-$key"
+  case "$key" in
+    Home|Up) focus=Home; keep=1 ;;
+    End|Down) focus=End; keep=0 ;;
+  esac
+  xdotool key "$focus" ctrl+a "$key"
+  sleep .1
+  xdotool mousemove --window "$window" "$((width-28))" "$((height-28))" click 1
+  wait_for_state "$work/empty"
+  sleep .2
+  xdotool mousemove --window "$window" "$((width/2))" "$((height/2))" click 1
+  wait_for_state "$work/original"
+  sleep .15
+  xdotool key Delete
+  for _ in {1..100}; do
+    if [[ "$(grep -c '"id"' "$state")" == 1 ]]; then break; fi
+    sleep .05
+  done
+  if [[ "$(grep -c '"id"' "$state")" != 1 ]] || ! grep -Fq "${paths[$keep]}" "$state"; then
+    echo "Deleting the restored selection after $key should leave the other item" >&2
+    cat "$state" >&2
+    exit 1
+  fi
+  xdotool key ctrl+z
+  wait_for_state "$work/original"
+  sleep .15
+done
+kill -0 "$pid"
+echo "Repeated Undo preserved the process, files, shelf order and original selection."

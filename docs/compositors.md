@@ -79,6 +79,14 @@ then repeat with two monitors whose scale factors differ.
 
 ⬜ untested ・ 🟨 partially verified ・ ✅ verified interactively
 
+For **v0.7.10**, in an isolated GNOME Shell 51.2 session on Fedora 45,
+Firefox 162.0.2 offered a linked image and its page address on Wayland.
+An offline Thunderbird 162 draft received a 175×161 PNG matching all
+28,175 source pixels, including when first saved 306 seconds after an
+unpinned drop. Two pictures and an ordinary link from the same
+page also survived a shelf restart. Pasting a mixed selection copied the
+files into Files without inserting local paths in the mail body.
+
 For **v0.7.8**, the packaged AppImage opened on two headless Sway outputs
 with XWayland unavailable and kept an edge strip on each through scale
 changes. In GNOME Shell 51.2, changing text size from 100% to 200% and

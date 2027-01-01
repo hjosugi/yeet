@@ -39,13 +39,43 @@ impl Ui {
                 return;
             };
             let image = gtk::Picture::for_paintable(&texture);
-            image.set_content_fit(gtk::ContentFit::Contain);
+            image.set_content_fit(gtk::ContentFit::ScaleDown);
             image.set_alternative_text(Some(&title));
-            window.set_child(Some(&image));
+            if let Some(source) = source_uri {
+                let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                image.set_vexpand(true);
+                content.append(&image);
+                let attribution = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                attribution.set_margin_start(8);
+                attribution.set_margin_end(8);
+                attribution.set_margin_bottom(8);
+                let address = gtk::Label::new(Some(&source));
+                address.set_hexpand(true);
+                address.set_selectable(true);
+                address.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                address.set_tooltip_text(Some(&source));
+                attribution.append(&address);
+                let copy = gtk::Button::with_label(tr("copy_source"));
+                copy.connect_clicked(move |button| {
+                    button.clipboard().set_text(&source);
+                    button.set_label(tr("source_copied"));
+                    let weak = button.downgrade();
+                    glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                        if let Some(button) = weak.upgrade() {
+                            button.set_label(tr("copy_source"));
+                        }
+                    });
+                });
+                attribution.append(&copy);
+                content.append(&attribution);
+                window.set_child(Some(&content));
+            } else {
+                window.set_child(Some(&image));
+            }
         } else if is_pdf(path) {
             match render_pdf_first_page(path) {
                 Ok(preview) => {
-                    window.set_child(Some(&picture(&preview, "PDF first-page preview")));
+                    window.set_child(Some(&picture(&preview, tr("pdf_preview"))));
                     window.connect_destroy(move |_| cleanup_preview_file(&preview));
                 }
                 Err(error) => {
@@ -82,7 +112,7 @@ impl Ui {
             view.set_wrap_mode(gtk::WrapMode::WordChar);
             view.buffer().set_text(&text);
             view.update_property(&[
-                gtk::accessible::Property::Label("Text preview"),
+                gtk::accessible::Property::Label(tr("text_preview")),
                 gtk::accessible::Property::ReadOnly(true),
                 gtk::accessible::Property::MultiLine(true),
             ]);
@@ -195,8 +225,8 @@ fn is_program(path: &Path) -> bool {
 fn configure_preview_window(window: &gtk::Window) {
     window.set_accessible_role(gtk::AccessibleRole::Dialog);
     window.update_property(&[
-        gtk::accessible::Property::Label("Item preview"),
-        gtk::accessible::Property::Description("Press Escape to close the preview."),
+        gtk::accessible::Property::Label(tr("preview")),
+        gtk::accessible::Property::Description(tr("preview_help")),
         gtk::accessible::Property::KeyShortcuts("Escape"),
     ]);
     super::close_on_escape(window);

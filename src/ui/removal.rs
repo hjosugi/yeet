@@ -13,10 +13,14 @@ use yeet::i18n::tr;
 use yeet::model::{RemovedItems, ShelfItem};
 
 const RESTORE_WINDOW: Duration = Duration::from_secs(5 * 60);
+// Some mail clients don't read an attachment until the first save or send.
+// Bound retention even when the tray process runs for days.
+const TRANSFER_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(super) struct Removal {
     id: Uuid,
     items: RemovedItems,
+    selection: HashSet<Uuid>,
     state: RemovalState,
 }
 
@@ -104,6 +108,7 @@ fn a_missing_original_can_be_retried_without_blocking_the_previous_undo() {
         history.push(Removal {
             id: Uuid::new_v4(),
             items: model.detach(|_| true).unwrap(),
+            selection: HashSet::new(),
             state: RemovalState::Undoable,
         });
     }
@@ -119,6 +124,18 @@ fn a_missing_original_can_be_retried_without_blocking_the_previous_undo() {
 }
 
 impl Ui {
+    pub(super) fn finish_drop(self: &Rc<Self>, ids: &HashSet<Uuid>) {
+        if let Some(batch) = self.model.borrow_mut().hold_transfers(ids) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(TRANSFER_WINDOW, move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.model.borrow_mut().release_transfers(Some(batch));
+                }
+            });
+        }
+        self.detach(|item| !item.pinned && ids.contains(&item.id));
+    }
+
     pub(super) fn detach(self: &Rc<Self>, matches: impl Fn(&ShelfItem) -> bool) {
         let removed = match self.model.borrow_mut().detach(matches) {
             Ok(removed) if !removed.is_empty() => removed,
@@ -133,9 +150,15 @@ impl Ui {
 
     pub(super) fn remember_removal(self: &Rc<Self>, items: RemovedItems, state: RemovalState) {
         let id = Uuid::new_v4();
-        self.removals
-            .borrow_mut()
-            .push(Removal { id, items, state });
+        // Clearing or dragging the entire shelf can affect many more items
+        // than the user had selected. Undo must not arm them all for dragging.
+        let selection = self.selected.borrow().clone();
+        self.removals.borrow_mut().push(Removal {
+            id,
+            items,
+            selection,
+            state,
+        });
         self.update_recovery();
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(RESTORE_WINDOW, move || {
@@ -152,7 +175,7 @@ impl Ui {
         };
         let entry = removals.remove(index);
         drop(removals);
-        self.model.borrow().discard(entry.items);
+        self.model.borrow_mut().discard(entry.items);
         self.update_recovery();
         if entry.state != RemovalState::Undoable {
             self.originals
@@ -193,18 +216,27 @@ impl Ui {
 
         if let Some(next) = next {
             let label = format!("{}\n{}", tr("restore_items"), next.summary());
-            self.undo_button.set_tooltip_text(Some(&label));
-            set_button_accessibility(&self.undo_button, &label, "Ctrl+Z");
+            for button in [&self.undo_button, &self.restore_empty] {
+                button.set_tooltip_text(Some(&label));
+                set_button_accessibility(button, &label, "Ctrl+Z");
+            }
         }
         let missing = removals
             .last()
             .filter(|entry| entry.state != RemovalState::Undoable);
+        let older = next
+            .zip(missing)
+            .is_some_and(|(next, shown)| next.id != shown.id);
+        self.undo_button
+            .set_label(tr(if older { "undo_previous" } else { "undo" }));
         let ready = missing.is_some_and(|entry| entry.items.items().any(ShelfItem::is_available));
-        self.undo_button.set_visible(next.is_some() && !ready);
+        let in_center = next.is_some() && missing.is_none() && self.model.borrow().is_empty();
+        self.restore_empty.set_visible(in_center);
+        self.undo_button
+            .set_visible(next.is_some() && !ready && !in_center);
         self.missing_notice.set_visible(missing.is_some());
         self.missing_hint.set_visible(!ready);
         self.restore_original.set_visible(ready);
-        self.restore_original.set_label(tr("ready_to_restore"));
         if let Some(entry) = missing {
             let name = entry.summary();
             self.missing_name.set_text(&name);
@@ -218,18 +250,13 @@ impl Ui {
             self.missing_notice.set_tooltip_text(Some(&paths));
             self.missing_hint.set_text(entry.hint());
         }
-        let mut hint = tr("drop_here").to_owned();
-        if next.is_some() && missing.is_none() {
-            hint.push_str("\n\n");
-            hint.push_str(tr("restore_items"));
-        }
-        self.empty.set_text(&hint);
     }
 
     pub(super) fn discard_removals(&self) {
         for entry in self.removals.borrow_mut().drain(..) {
-            self.model.borrow().discard(entry.items);
+            self.model.borrow_mut().discard(entry.items);
         }
+        self.model.borrow_mut().release_transfers(None);
         self.update_recovery();
     }
 
@@ -252,6 +279,10 @@ impl Ui {
                 return;
             }
         };
+        if !ids.is_empty() {
+            // refresh drops stale IDs and focuses a single row if none remain.
+            self.selected.borrow_mut().clone_from(&entry.selection);
+        }
         if !entry.items.is_empty() {
             let previous = match entry.state {
                 RemovalState::WaitingForRetry(count) => count,
@@ -266,7 +297,6 @@ impl Ui {
                 .borrow_mut()
                 .sync(self, self.model.borrow().items());
         } else {
-            *self.selected.borrow_mut() = ids.into_iter().collect();
             self.refresh();
         }
     }

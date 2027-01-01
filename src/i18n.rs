@@ -24,26 +24,42 @@ pub fn set_language(language: Language) {
 }
 
 pub fn tr(key: &str) -> &'static str {
-    if CURRENT_LANGUAGE.load(Ordering::Relaxed) == 1 {
-        japanese(key)
-    } else {
-        english(key)
-    }
+    translations(key)[usize::from(CURRENT_LANGUAGE.load(Ordering::Relaxed))]
 }
 
 fn system_language() -> Language {
-    let is_japanese = ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
+    resolve_language(
+        ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"].map(|key| std::env::var(key).ok()),
+        platform_is_japanese,
+    )
+}
+
+fn resolve_language(locales: [Option<String>; 4], fallback: impl FnOnce() -> bool) -> Language {
+    let is_japanese = locales
+        .iter()
+        .flatten()
+        .map(|value| value.trim())
         .find(|value| !value.is_empty())
-        .map_or_else(platform_is_japanese, |value| {
-            value.to_ascii_lowercase().starts_with("ja")
+        .map_or_else(fallback, |value| {
+            value
+                .split(['_', '-', '.', ':', '@'])
+                .next()
+                .is_some_and(|code| code.eq_ignore_ascii_case("ja"))
         });
     if is_japanese {
         Language::Japanese
     } else {
         Language::English
     }
+}
+
+pub fn shelf_count(count: usize) -> String {
+    let key = if count == 1 {
+        "tray_tooltip_one"
+    } else {
+        "tray_tooltip_many"
+    };
+    tr(key).replace("{count}", &count.to_string())
 }
 
 /// Windows sets no locale variables; ask for the display language.
@@ -58,303 +74,251 @@ fn platform_is_japanese() -> bool {
     false
 }
 
-fn english(key: &str) -> &'static str {
-    match key {
-        "shelf_title" => "Yeet file shelf",
-        "shelf_description" => {
-            "Temporary files and snippets. Use the arrow keys to navigate items."
+// Each entry requires both languages. Generate the test cases from the
+// same entries so a new message cannot bypass the placeholder check.
+macro_rules! messages {
+    ($($key:literal => ($english:literal, $japanese:literal $(,)?)),* $(,)?) => {
+        fn translations(key: &str) -> [&'static str; 2] {
+            match key {
+                $($key => [$english, $japanese],)*
+                _ => ["", ""],
+            }
         }
-        "hide_shelf" => "Hide shelf",
-        "shelf_items" => "Shelf items",
-        "shelf_items_help" => {
-            "Use Up, Down, Home or End to navigate. Hold Shift to select multiple items."
-        }
-        "drop_here" => "Drop files, folders or text here",
-        "drag_copy" => "Drag to copy. Start with Shift to allow a move.",
-        "drag_pinned" => "Drags that include pinned items always copy.",
-        "empty_help" => "The shelf is empty. Drop files, folders or text here.",
-        "shelf_actions" => "Shelf actions",
-        "wayland_mode" => "Wayland layer shell",
-        "windows_mode" => "Windows native",
-        "fallback_mode" => "Fallback window",
-        "clear_unpinned" => "Remove all unpinned items from shelf",
-        "restore_items" => "Restore to shelf (Ctrl+Z, 5 min)",
-        "undo" => "Undo",
-        "drag_all" => "Drag all items",
-        "tray_tooltip_one" => "Yeet — {count} item on the shelf",
-        "tray_tooltip_many" => "Yeet — {count} items on the shelf",
-        "missing_file" => "The original is no longer here",
-        "missing_short" => "Missing",
-        "missing_hint" => "Original missing. Restore it, then press Ctrl+Z here within 5 min.",
-        "empty_file" => "This file is empty",
-        "ready_to_restore" => "Restore to shelf (Ctrl+Z)",
-        "different_file" => "Different file. Restore the original or add this file again.",
-        "restore_summary" => "Restored {restored}/{total}",
-        "close" => "Close",
-        "clipboard_empty" => "No files, text or image to capture",
-        "restore_missing" => "Undo in Files, then press Ctrl+Z here within 5 min.",
-        "drag_left" => "Drag to the left edge to show the shelf.",
-        "drag_right" => "Drag to the right edge to show the shelf.",
-        "capture_clipboard" => "Capture clipboard",
-        "settings" => "Settings",
-        "pin_item" => "Pin item",
-        "unpin_item" => "Unpin item",
-        "preview_item" => "Preview item",
-        "remove_item" => "Remove from shelf",
-        "item_actions" => "Item actions",
-        "preview" => "Preview",
-        "preview_failed" => "Could not preview this item",
-        "preview_unreadable" => {
-            "Check that the file still exists and you have permission to read it."
-        }
-        "preview_image_invalid" => "The image may be damaged or in an unsupported format.",
-        "preview_truncated" => "Preview truncated",
-        "settings_title" => "Yeet Settings",
-        "system" => "System",
-        "light" => "Light",
-        "dark" => "Dark",
-        "english" => "English",
-        "japanese" => "Japanese",
-        "summon_on_drag" => "Show while dragging",
-        "summon_on_drag_hint" => {
-            "Reveal the shelf as soon as a drag starts anywhere, without aiming at the screen edge first."
-        }
-        "summon_on_drag_unavailable" => {
-            "This session cannot report drags that start elsewhere. Drag to the screen edge to reveal the shelf."
-        }
-        "hide_when_empty" => "Hide when empty",
-        "restore_shelf" => "Restore shelf at launch",
-        "deduplicate_items" => "Ignore duplicate items",
-        "stack_multi_drop" => "Select items dropped together",
-        "start_session" => "Start with the session",
-        "edge_width" => "Edge width (px)",
-        "shelf_opacity" => "Shelf opacity (%)",
-        "move_shelf" => "Drag to move the shelf",
-        "shelf_opacity_hint" => {
-            "How opaque the shelf background is. Lower values let the window underneath show through."
-        }
-        "screen_edge" => "Screen edge",
-        "left" => "Left",
-        "right" => "Right",
-        "disabled_outputs" => "Disabled outputs",
-        "theme" => "Theme",
-        "language" => "Language",
-        "reduced_motion" => "Reduce motion",
-        "global_hotkey" => "Global shortcut",
-        "global_hotkey_hint" => "Use Ctrl, Alt, Shift, or Win plus one key",
-        "global_hotkey_invalid" => "Invalid shortcut",
-        "global_hotkey_conflict" => "This shortcut is already used or reserved.",
-        "global_hotkey_restored" => "The previous shortcut is still active.",
-        "global_hotkey_rollback_failed" => "The previous shortcut could not be restored.",
-        "global_hotkey_unavailable" => "Global shortcut registration is unavailable.",
-        "apply" => "Apply",
-        "open" => "Open",
-        "reveal" => "Reveal in file manager",
-        "copy_path" => "Copy path",
-        "copy_content" => "Copy contents",
-        "copy_selection" => "Copy selection",
-        "show_hide" => "Show / Hide",
-        "clear" => "Clear",
-        "quit" => "Quit",
-        "image_snippet" => "Image snippet",
-        _ => "",
-    }
+
+        #[cfg(test)]
+        const KEYS: &[&str] = &[$($key,)*];
+    };
 }
 
-fn japanese(key: &str) -> &'static str {
-    match key {
-        "shelf_title" => "Yeet の棚",
-        "shelf_description" => {
-            "ファイルやスニペットを一時保管します。矢印キーで項目を移動できます。"
-        }
-        "hide_shelf" => "棚を隠す",
-        "shelf_items" => "棚の項目",
-        "shelf_items_help" => "上下・Home・Endキーで移動し、Shiftキーで複数選択できます。",
-        "drop_here" => "ファイル、フォルダー、文章をここにドロップ",
-        "drag_copy" => "ドラッグでコピー。Shiftを押しながら始めると移動もできます。",
-        "drag_pinned" => "ピン留めした項目を含む場合は常にコピーします。",
-        "empty_help" => "棚は空です。ファイル、フォルダー、文章をここにドロップしてください。",
-        "shelf_actions" => "棚の操作",
-        "wayland_mode" => "Wayland layer shell",
-        "windows_mode" => "Windows ネイティブ",
-        "fallback_mode" => "フォールバックウィンドウ",
-        "clear_unpinned" => "ピン留めしていない項目をすべて棚から外す",
-        "restore_items" => "棚に戻す (Ctrl+Z・5分以内)",
-        "undo" => "戻す",
-        "drag_all" => "すべてをドラッグ",
-        "tray_tooltip_one" => "Yeet — 棚に{count}件",
-        "tray_tooltip_many" => "Yeet — 棚に{count}件",
-        "missing_file" => "元の場所にファイルがありません",
-        "missing_short" => "原本なし",
-        "missing_hint" => "原本がありません。元に戻して5分以内に棚で Ctrl+Z",
-        "empty_file" => "ファイルは空です",
-        "ready_to_restore" => "棚に戻す (Ctrl+Z)",
-        "different_file" => "同名の別ファイルです。原本を戻すか、新たに棚へ追加してください。",
-        "restore_summary" => "{total} 件中 {restored} 件復元",
-        "close" => "閉じる",
-        "clipboard_empty" => "取り込めるファイル、文章、画像がありません",
-        "restore_missing" => "ファイルを元に戻し、5分以内に棚で Ctrl+Z",
-        "drag_left" => "左端にドラッグすると棚が開きます。",
-        "drag_right" => "右端にドラッグすると棚が開きます。",
-        "capture_clipboard" => "クリップボードを取り込む",
-        "settings" => "設定",
-        "pin_item" => "項目をピン留め",
-        "unpin_item" => "ピン留めを解除",
-        "preview_item" => "項目をプレビュー",
-        "remove_item" => "棚から外す",
-        "item_actions" => "項目の操作",
-        "preview" => "プレビュー",
-        "preview_failed" => "プレビューできませんでした",
-        "preview_unreadable" => "ファイルがあることと、読み取り権限を確認してください。",
-        "preview_image_invalid" => "画像が壊れているか、対応していない形式です。",
-        "preview_truncated" => "プレビューはここまでです",
-        "settings_title" => "Yeet 設定",
-        "system" => "システム",
-        "light" => "ライト",
-        "dark" => "ダーク",
-        "english" => "英語",
-        "japanese" => "日本語",
-        "summon_on_drag" => "ドラッグ中に自動で表示",
-        "summon_on_drag_hint" => {
-            "どこかでドラッグを始めた時点で棚を表示します。画面端まで運ぶ必要はありません。"
-        }
-        "summon_on_drag_unavailable" => {
-            "このセッションでは他アプリのドラッグ開始を検出できません。画面端までドラッグすると棚が出ます。"
-        }
-        "hide_when_empty" => "空になったら隠す",
-        "restore_shelf" => "起動時に棚を復元",
-        "deduplicate_items" => "重複項目を追加しない",
-        "stack_multi_drop" => "一緒に置いた項目をまとめて選択",
-        "start_session" => "ログイン時に起動",
-        "edge_width" => "画面端の幅 (px)",
-        "shelf_opacity" => "棚の不透明度 (%)",
-        "move_shelf" => "ドラッグして棚を移動",
-        "shelf_opacity_hint" => "棚の背景の不透明度です。小さくすると下のウィンドウが透けます。",
-        "screen_edge" => "表示する画面端",
-        "left" => "左",
-        "right" => "右",
-        "disabled_outputs" => "無効にする出力",
-        "theme" => "テーマ",
-        "language" => "言語",
-        "reduced_motion" => "動きを減らす",
-        "global_hotkey" => "グローバルショートカット",
-        "global_hotkey_hint" => "Ctrl、Alt、Shift、Winのいずれかと1つのキーを指定",
-        "global_hotkey_invalid" => "ショートカットが無効です",
-        "global_hotkey_conflict" => "このショートカットは使用中または予約済みです。",
-        "global_hotkey_restored" => "以前のショートカットは引き続き有効です。",
-        "global_hotkey_rollback_failed" => "以前のショートカットを復元できませんでした。",
-        "global_hotkey_unavailable" => "グローバルショートカットを登録できません。",
-        "apply" => "適用",
-        "open" => "開く",
-        "reveal" => "ファイルマネージャーで表示",
-        "copy_path" => "パスをコピー",
-        "copy_content" => "内容をコピー",
-        "copy_selection" => "選択項目をコピー",
-        "show_hide" => "表示・非表示",
-        "clear" => "クリア",
-        "quit" => "終了",
-        "image_snippet" => "画像スニペット",
-        _ => english(key),
-    }
+messages! {
+    "shelf_title" => ("Yeet file shelf", "Yeet の棚"),
+    "shelf_description" => (
+        "Temporary files and snippets. Use the arrow keys to navigate items.",
+        "ファイルやスニペットを一時保管します。矢印キーで項目を移動できます。",
+    ),
+    "hide_shelf" => ("Hide shelf", "棚を隠す"),
+    "shelf_items" => ("Shelf items", "棚の項目"),
+    "shelf_items_help" => (
+        "Use Up, Down, Home or End to navigate. Hold Shift to select multiple items.",
+        "上下・Home・Endキーで移動し、Shiftキーで複数選択できます。",
+    ),
+    "drop_here" => (
+        "Drop files, folders, pictures, links or text here",
+        "ファイルや画像、文章、\nリンクをここにドロップ",
+    ),
+    "drag_copy" => (
+        "Drag to copy. Start with Shift to allow a move.",
+        "ドラッグでコピー。Shiftを押しながら始めると移動もできます。",
+    ),
+    "drag_pinned" => (
+        "Drags that include pinned items always copy.",
+        "ピン留めした項目を含む場合は常にコピーします。",
+    ),
+    "empty_help" => (
+        "The shelf is empty. Drop files, folders, pictures, links or text here.",
+        "棚は空です。ファイル、フォルダー、画像、リンク、文章をここにドロップしてください。",
+    ),
+    "shelf_actions" => ("Shelf actions", "棚の操作"),
+    "wayland_mode" => ("Wayland layer shell", "Wayland layer shell"),
+    "windows_mode" => ("Windows native", "Windows ネイティブ"),
+    "fallback_mode" => ("Fallback window", "フォールバックウィンドウ"),
+    "clear_unpinned" => (
+        "Remove all unpinned items from shelf",
+        "ピン留めしていない項目をすべて棚から外す",
+    ),
+    "restore_items" => ("Restore to shelf (Ctrl+Z, 5 min)", "棚に戻す (Ctrl+Z・5分以内)"),
+    "undo" => ("Undo", "戻す"),
+    "undo_previous" => ("Undo earlier", "前の操作を戻す"),
+    "drag_all" => ("Drag all items", "すべてをドラッグ"),
+    "tray_tooltip_one" => ("Yeet — {count} item on the shelf", "Yeet — 棚に{count}件"),
+    "tray_tooltip_many" => ("Yeet — {count} items on the shelf", "Yeet — 棚に{count}件"),
+    "missing_file" => ("The original is no longer here", "元の場所にファイルがありません"),
+    "missing_short" => ("Missing", "原本なし"),
+    "missing_hint" => (
+        "Original missing. Restore it, then press Ctrl+Z here within 5 min.",
+        "原本がありません。元に戻して5分以内に棚で Ctrl+Z",
+    ),
+    "empty_file" => ("This file is empty", "ファイルは空です"),
+    "ready_to_restore" => ("Restore to shelf (Ctrl+Z)", "棚に戻す (Ctrl+Z)"),
+    "different_file" => (
+        "Different file. Restore the original or add this file again.",
+        "同名の別ファイルです。原本を戻すか、新たに棚へ追加してください。",
+    ),
+    "restore_summary" => ("Restored {restored}/{total}", "{total} 件中 {restored} 件復元"),
+    "close" => ("Close", "閉じる"),
+    "clipboard_empty" => (
+        "No files, text or image to capture",
+        "取り込めるファイル、文章、画像がありません",
+    ),
+    "restore_missing" => (
+        "Undo in Files, then press Ctrl+Z here within 5 min.",
+        "ファイルを元に戻し、5分以内に棚で Ctrl+Z",
+    ),
+    "drag_left" => (
+        "Click or drag to the left edge to show the shelf.",
+        "左端をクリックするか、左端にドラッグすると棚が開きます。",
+    ),
+    "drag_right" => (
+        "Click or drag to the right edge to show the shelf.",
+        "右端をクリックするか、右端にドラッグすると棚が開きます。",
+    ),
+    "capture_clipboard" => ("Capture clipboard", "クリップボードを取り込む"),
+    "settings" => ("Settings", "設定"),
+    "pin_item" => ("Pin to keep on the shelf after dragging", "ピン留めして、渡した後も棚に残す"),
+    "unpin_item" => ("Unpin item", "ピン留めを解除"),
+    "preview_item" => ("Preview item", "項目をプレビュー"),
+    "remove_item" => ("Remove from shelf", "棚から外す"),
+    "item_actions" => ("Item actions", "項目の操作"),
+    "preview" => ("Preview", "プレビュー"),
+    "preview_failed" => ("Could not preview this item", "プレビューできませんでした"),
+    "preview_unreadable" => (
+        "Check that the file still exists and you have permission to read it.",
+        "ファイルがあることと、読み取り権限を確認してください。",
+    ),
+    "preview_image_invalid" => (
+        "The image may be damaged or in an unsupported format.",
+        "画像が壊れているか、対応していない形式です。",
+    ),
+    "preview_truncated" => ("Preview truncated", "プレビューはここまでです"),
+    "settings_title" => ("Yeet Settings", "Yeet 設定"),
+    "system" => ("System", "システム"),
+    "light" => ("Light", "ライト"),
+    "dark" => ("Dark", "ダーク"),
+    "english" => ("English", "英語"),
+    "japanese" => ("Japanese", "日本語"),
+    "summon_on_drag" => ("Show while dragging", "ドラッグ中に自動で表示"),
+    "summon_on_drag_hint" => (
+        "Reveal the shelf as soon as a drag starts anywhere, without aiming at the screen edge first.",
+        "どこかでドラッグを始めた時点で棚を表示します。画面端まで運ぶ必要はありません。",
+    ),
+    "summon_on_drag_unavailable" => (
+        "This session cannot report drags that start elsewhere. Drag to the screen edge to reveal the shelf.",
+        "このセッションでは他アプリのドラッグ開始を検出できません。画面端までドラッグすると棚が出ます。",
+    ),
+    "hide_when_empty" => ("Hide when empty", "空になったら隠す"),
+    "restore_shelf" => ("Restore shelf at launch", "起動時に棚を復元"),
+    "restore_shelf_hint" => (
+        "Load saved items, including pins, the next time Yeet starts.",
+        "次回の起動時に、ピン留めを含む保存済みの項目を読み込みます。",
+    ),
+    "deduplicate_items" => ("Ignore duplicate items", "重複項目を追加しない"),
+    "stack_multi_drop" => ("Select items dropped together", "一括追加した項目を選択"),
+    "start_session" => ("Start with the session", "ログイン時に起動"),
+    "edge_width" => ("Edge width (px)", "画面端の幅 (px)"),
+    "shelf_opacity" => ("Shelf opacity (%)", "棚の不透明度 (%)"),
+    "move_shelf" => ("Drag to move the shelf", "ドラッグして棚を移動"),
+    "shelf_opacity_hint" => (
+        "How opaque the shelf background is. Lower values let the window underneath show through.",
+        "棚の背景の不透明度です。小さくすると下のウィンドウが透けます。",
+    ),
+    "screen_edge" => ("Screen edge", "表示する画面端"),
+    "left" => ("Left", "左"),
+    "right" => ("Right", "右"),
+    "disabled_outputs" => ("Disabled outputs", "無効にする出力"),
+    "theme" => ("Theme", "テーマ"),
+    "language" => ("Language", "言語"),
+    "reduced_motion" => ("Reduce motion", "動きを減らす"),
+    "global_hotkey" => ("Global shortcut", "グローバルショートカット"),
+    "global_hotkey_hint" => (
+        "Use Ctrl, Alt, Shift, or Win plus one key",
+        "Ctrl、Alt、Shift、Winのいずれかと1つのキーを指定",
+    ),
+    "global_hotkey_invalid" => ("Invalid shortcut", "ショートカットが無効です"),
+    "global_hotkey_conflict" => (
+        "This shortcut is already used or reserved.",
+        "このショートカットは使用中または予約済みです。",
+    ),
+    "global_hotkey_restored" => (
+        "The previous shortcut is still active.",
+        "以前のショートカットは引き続き有効です。",
+    ),
+    "global_hotkey_rollback_failed" => (
+        "The previous shortcut could not be restored.",
+        "以前のショートカットを復元できませんでした。",
+    ),
+    "global_hotkey_unavailable" => (
+        "Global shortcut registration is unavailable.",
+        "グローバルショートカットを登録できません。",
+    ),
+    "apply" => ("Apply", "適用"),
+    "open" => ("Open", "開く"),
+    "reveal" => ("Reveal in file manager", "ファイルマネージャーで表示"),
+    "copy_path" => ("Copy path", "パスをコピー"),
+    "copy_content" => ("Copy contents", "内容をコピー"),
+    "copy_files" => ("Copy as files", "ファイルとしてコピー"),
+    "copy_image" => ("Copy image", "画像をコピー"),
+    "copy_text" => ("Copy text", "文章をコピー"),
+    "copy_link" => ("Copy link", "リンクをコピー"),
+    "copy_source" => ("Copy source link", "出典リンクをコピー"),
+    "source_copied" => ("Source link copied", "出典をコピーしました"),
+    "source_hint" => (
+        "To include the source, copy its link from the preview before dragging.",
+        "出典も使うときは、渡す前にプレビューからリンクをコピーできます。",
+    ),
+    "show_hide" => ("Show / Hide", "表示・非表示"),
+    "clear" => ("Clear", "クリア"),
+    "quit" => ("Quit", "終了"),
+    "item_pinned" => ("{name}, pinned", "{name}、ピン留め済み"),
+    "row_help" => (
+        "Space or Enter opens the item or its preview. Ctrl+C copies it. Delete removes it from the shelf.",
+        "Space または Enter で項目かプレビューを開き、Ctrl+C でコピー、Delete で棚から外します。",
+    ),
+    "text_preview" => ("Text preview", "文章のプレビュー"),
+    "pdf_preview" => ("First page of the PDF", "PDF の1ページ目"),
+    "preview_help" => ("Press Escape to close the preview.", "Esc でプレビューを閉じます。"),
+    "copy_to_body" => (
+        "Use Ctrl+C to paste into the message body. Dragging can attach a file.",
+        "メール本文には Ctrl+C でコピーして貼り付けます。ドラッグすると添付になる場合があります。",
+    ),
+    "clipboard_shortcut" => ("Press {shortcut} twice", "{shortcut} を2回押す"),
+    "selection_count" => ("{selected} of {total} selected", "{total}件中{selected}件を選択中"),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const KEYS: &[&str] = &[
-        "shelf_title",
-        "shelf_description",
-        "hide_shelf",
-        "shelf_items",
-        "shelf_items_help",
-        "drop_here",
-        "drag_copy",
-        "drag_pinned",
-        "empty_help",
-        "shelf_actions",
-        "wayland_mode",
-        "windows_mode",
-        "fallback_mode",
-        "clear_unpinned",
-        "restore_items",
-        "undo",
-        "drag_all",
-        "tray_tooltip_one",
-        "tray_tooltip_many",
-        "missing_file",
-        "missing_short",
-        "missing_hint",
-        "empty_file",
-        "ready_to_restore",
-        "different_file",
-        "restore_summary",
-        "close",
-        "clipboard_empty",
-        "restore_missing",
-        "drag_left",
-        "drag_right",
-        "capture_clipboard",
-        "settings",
-        "pin_item",
-        "unpin_item",
-        "preview_item",
-        "remove_item",
-        "item_actions",
-        "preview",
-        "preview_failed",
-        "preview_unreadable",
-        "preview_image_invalid",
-        "preview_truncated",
-        "settings_title",
-        "system",
-        "light",
-        "dark",
-        "english",
-        "japanese",
-        "summon_on_drag",
-        "summon_on_drag_hint",
-        "summon_on_drag_unavailable",
-        "hide_when_empty",
-        "restore_shelf",
-        "deduplicate_items",
-        "stack_multi_drop",
-        "start_session",
-        "edge_width",
-        "shelf_opacity",
-        "move_shelf",
-        "shelf_opacity_hint",
-        "screen_edge",
-        "left",
-        "right",
-        "disabled_outputs",
-        "theme",
-        "language",
-        "reduced_motion",
-        "global_hotkey",
-        "global_hotkey_hint",
-        "global_hotkey_invalid",
-        "global_hotkey_conflict",
-        "global_hotkey_restored",
-        "global_hotkey_rollback_failed",
-        "global_hotkey_unavailable",
-        "apply",
-        "open",
-        "reveal",
-        "copy_path",
-        "copy_content",
-        "copy_selection",
-        "show_hide",
-        "clear",
-        "quit",
-        "image_snippet",
-    ];
+    #[test]
+    fn system_language_respects_locale_precedence_and_platform_fallback() {
+        let resolve = |vars: [&str; 4], default| {
+            resolve_language(vars.map(|v| (!v.is_empty()).then(|| v.to_owned())), || {
+                default
+            })
+        };
+        assert_eq!(
+            resolve(["", "", "", "ja_JP.UTF-8"], false),
+            Language::Japanese
+        );
+        assert_eq!(
+            resolve(["", "en_US", "", "ja_JP.UTF-8"], false),
+            Language::English
+        );
+        assert_eq!(
+            resolve(["JA-jp", "en", "", "en"], false),
+            Language::Japanese
+        );
+        assert_eq!(resolve(["", "", "ja:en", "en"], false), Language::Japanese);
+        assert_eq!(resolve(["C", "", "", "ja_JP"], true), Language::English);
+        assert_eq!(resolve([""; 4], true), Language::Japanese);
+        assert_eq!(resolve([""; 4], false), Language::English);
+    }
 
     #[test]
     fn every_ui_key_has_english_and_japanese_text() {
-        for key in KEYS {
-            assert!(!english(key).is_empty(), "missing English key: {key}");
-            assert!(!japanese(key).is_empty(), "missing Japanese key: {key}");
+        let placeholders = |text: &str| {
+            let mut fields = text
+                .split('{')
+                .skip(1)
+                .map(|part| part.split_once('}').unwrap().0.to_owned())
+                .collect::<Vec<_>>();
+            fields.sort();
+            fields
+        };
+        for &key in KEYS {
+            let [english, japanese] = translations(key);
+            assert!(!english.is_empty(), "missing English key: {key}");
+            assert!(!japanese.is_empty(), "missing Japanese key: {key}");
+            assert_eq!(placeholders(english), placeholders(japanese), "{key}");
         }
     }
 }

@@ -82,6 +82,20 @@ pub struct ShelfItem {
 }
 
 impl ShelfItem {
+    /// A picture can come from the same page as another picture or link.
+    /// Only a shortcut uses the address as its content and identity.
+    pub fn shortcut_uri(&self) -> Option<&str> {
+        self.source_uri.as_deref().filter(|_| self.is_shortcut())
+    }
+
+    fn is_shortcut(&self) -> bool {
+        self.managed
+            && self
+                .path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("url"))
+    }
+
     pub fn is_available(&self) -> bool {
         if self.managed {
             self.path.exists()
@@ -148,6 +162,13 @@ impl AddReport {
 pub struct ShelfModel {
     items: Vec<ShelfItem>,
     state_path: Option<PathBuf>,
+    transfers: HashMap<PathBuf, Transfer>,
+}
+
+#[derive(Debug)]
+struct Transfer {
+    batch: Uuid,
+    discarded: bool,
 }
 
 /// A single removal, including the original shelf order. Keep the backing
@@ -175,8 +196,8 @@ impl RemovedItems {
 impl ShelfModel {
     pub fn empty(state_path: PathBuf) -> Self {
         Self {
-            items: Vec::new(),
             state_path: Some(state_path),
+            ..Self::default()
         }
     }
 
@@ -189,10 +210,7 @@ impl ShelfModel {
         deduplicate_items: bool,
     ) -> io::Result<Self> {
         if !state_path.exists() {
-            return Ok(Self {
-                items: Vec::new(),
-                state_path: Some(state_path),
-            });
+            return Ok(Self::empty(state_path));
         }
 
         let data = fs::read(&state_path)?;
@@ -218,7 +236,7 @@ impl ShelfModel {
         }
         Ok(Self {
             items,
-            state_path: Some(state_path),
+            ..Self::empty(state_path)
         })
     }
 
@@ -318,11 +336,14 @@ impl ShelfModel {
             return Ok(None);
         }
         let item = self.items[index].clone();
-        if item.managed
-            && let Err(error) = self.delete_managed(&item.path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error);
+        if item.managed {
+            if let Some(transfer) = self.transfers.get_mut(&item.path) {
+                transfer.discarded = true;
+            } else if let Err(error) = self.delete_managed(&item.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
         }
         self.items.remove(index);
         self.save()?;
@@ -446,15 +467,57 @@ impl ShelfModel {
         Ok(restored)
     }
 
-    pub fn discard(&self, removed: RemovedItems) {
-        for (_, item) in removed.0 {
-            if item.managed
-                && !self.items.iter().any(|live| live.path == item.path)
-                && let Err(error) = self.delete_managed(&item.path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                eprintln!("yeet: could not remove snippet: {error}");
+    /// The recipient may open the file much later, for example when saving
+    /// a draft. Reusing a snippet renews the hold, including for pinned rows.
+    pub fn hold_transfers(&mut self, ids: &HashSet<Uuid>) -> Option<Uuid> {
+        let mut batch = None;
+        for item in &self.items {
+            if item.managed && ids.contains(&item.id) {
+                self.transfers.insert(
+                    item.path.clone(),
+                    Transfer {
+                        batch: *batch.get_or_insert_with(Uuid::new_v4),
+                        discarded: false,
+                    },
+                );
             }
+        }
+        batch
+    }
+
+    /// Release one batch, or all batches at shutdown. Undo may still own
+    /// the file, and a restored or pinned item must never lose its contents.
+    pub fn release_transfers(&mut self, batch: Option<Uuid>) {
+        let released: Vec<_> = self
+            .transfers
+            .extract_if(|_, transfer| batch.is_none_or(|id| id == transfer.batch))
+            .filter(|(_, transfer)| transfer.discarded)
+            .map(|(path, _)| path)
+            .collect();
+        for path in released {
+            self.discard_path(&path);
+        }
+    }
+
+    pub fn discard(&mut self, removed: RemovedItems) {
+        for (_, item) in removed.0 {
+            if !item.managed {
+                continue;
+            }
+            if let Some(transfer) = self.transfers.get_mut(&item.path) {
+                transfer.discarded = true;
+            } else {
+                self.discard_path(&item.path);
+            }
+        }
+    }
+
+    fn discard_path(&self, path: &Path) {
+        if !self.items.iter().any(|live| live.path == path)
+            && let Err(error) = self.delete_managed(path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("yeet: could not remove snippet: {error}");
         }
     }
 
@@ -538,9 +601,77 @@ impl ShelfModel {
         {
             return Ok(AddReport::duplicate(item));
         }
-        let path = self.managed_path("txt")?;
-        fs::write(&path, text)?;
-        self.record_snippet(path, name, Some("text/plain".into()), None)
+        self.write_snippet(
+            self.named_snippet("note", "txt")?,
+            text.as_bytes(),
+            name,
+            Some("text/plain".into()),
+            None,
+        )
+    }
+
+    pub fn add_png(
+        &mut self,
+        png: &[u8],
+        (width, height): (i32, i32),
+        source_uri: Option<String>,
+        deduplicate: bool,
+    ) -> io::Result<AddReport> {
+        // A page can contain many pictures, and the same picture on two
+        // pages can have different attribution. Compare the actual PNG too.
+        if deduplicate
+            && let Some(item) = self.items.iter().find(|item| {
+                item.managed
+                    && item.mime_type.as_deref() == Some("image/png")
+                    && item.source_uri == source_uri
+                    && item
+                        .path
+                        .metadata()
+                        .is_ok_and(|m| m.len() == png.len() as u64)
+                    && fs::read(&item.path).is_ok_and(|contents| contents == png)
+            })
+        {
+            return Ok(AddReport::duplicate(item));
+        }
+        // The name in a mail attachment should match the one on the shelf.
+        // Keep the private ID in the parent directory, including during undo.
+        let path = self.named_snippet(&format!("image-{width}x{height}"), "png")?;
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        self.write_snippet(path, png, name, Some("image/png".into()), source_uri)
+    }
+
+    fn named_snippet(&self, stem: &str, extension: &str) -> io::Result<PathBuf> {
+        let mut name = format!("{stem}.{extension}");
+        let names: HashSet<_> = self
+            .items
+            .iter()
+            .map(|item| &item.path)
+            .chain(self.transfers.keys())
+            .filter_map(|path| path.file_name())
+            .collect();
+        let mut number = 1;
+        while names.contains(std::ffi::OsStr::new(&name)) {
+            number += 1;
+            name = format!("{stem}-{number}.{extension}");
+        }
+        Ok(self.managed_folder()?.join(name))
+    }
+
+    fn write_snippet(
+        &mut self,
+        path: PathBuf,
+        contents: &[u8],
+        name: String,
+        mime_type: Option<String>,
+        source_uri: Option<String>,
+    ) -> io::Result<AddReport> {
+        let result = fs::write(&path, contents)
+            .and_then(|()| self.record_snippet(path.clone(), name, mime_type, source_uri));
+        if result.is_err() {
+            // Only this newly generated path belongs to the failed drop.
+            let _ = self.delete_managed(&path);
+        }
+        result
     }
 
     pub fn managed_path(&self, extension: &str) -> io::Result<PathBuf> {
@@ -568,6 +699,12 @@ impl ShelfModel {
         Ok(snippets)
     }
 
+    fn managed_folder(&self) -> io::Result<PathBuf> {
+        let folder = self.snippets_dir()?.join(Uuid::new_v4().to_string());
+        fs::create_dir(&folder)?;
+        Ok(folder)
+    }
+
     /// Take ownership of a file or folder that another application handed over
     /// as bytes. It keeps its name, in a folder of its own, so that a later
     /// drag delivers the same name.
@@ -575,9 +712,7 @@ impl ShelfModel {
         let Some(name) = staged.file_name() else {
             return Ok(AddReport::default());
         };
-        let folder = self.snippets_dir()?.join(Uuid::new_v4().to_string());
-        fs::create_dir(&folder)?;
-        let path = folder.join(name);
+        let path = self.managed_folder()?.join(name);
         if fs::rename(staged, &path).is_err() {
             // The temporary directory may be on another volume.
             copy_tree(staged, &path)?;
@@ -595,10 +730,17 @@ impl ShelfModel {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| Uuid::parse_str(name).is_ok())
         });
-        match own_folder {
-            Some(folder) => fs::remove_dir_all(folder),
-            None => fs::remove_file(path),
+        if own_folder.is_some() && path.is_dir() && !path.is_symlink() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
         }
+        // Reveal in Files may have let the user save a sibling here.
+        // Remove the private directory only if it's still empty.
+        if let Some(folder) = own_folder {
+            let _ = fs::remove_dir(folder);
+        }
+        Ok(())
     }
 
     pub fn add_managed_path(&mut self, path: PathBuf, name: String) -> io::Result<bool> {
@@ -664,7 +806,7 @@ impl ShelfModel {
         deduplicate_items: bool,
     ) -> io::Result<AddReport> {
         let uri = uri.trim();
-        if !is_web_uri(uri) {
+        if !is_web_uri(uri) || uri.contains(char::is_control) {
             return Ok(AddReport {
                 rejected: 1,
                 ..AddReport::default()
@@ -675,10 +817,25 @@ impl ShelfModel {
         {
             return Ok(AddReport::duplicate(item));
         }
-        let path = self.managed_path("url")?;
-        fs::write(&path, format!("[InternetShortcut]\nURL={uri}\n"))?;
         let name = uri.chars().take(80).collect();
-        self.record_snippet(path, name, None, Some(uri.to_owned()))
+        let shortcut = format!("[InternetShortcut]\nURL={uri}\n");
+        let stem = glib::Uri::parse(uri, glib::UriFlags::NONE)
+            .ok()
+            .and_then(|uri| uri.host())
+            .filter(|host| {
+                (1..=64).contains(&host.len())
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+            })
+            .map_or_else(|| "link".to_owned(), |host| format!("link-{host}"));
+        self.write_snippet(
+            self.named_snippet(&stem, "url")?,
+            shortcut.as_bytes(),
+            name,
+            None,
+            Some(uri.to_owned()),
+        )
     }
 
     pub fn toggle_pinned(&mut self, index: usize) -> io::Result<bool> {
@@ -703,15 +860,10 @@ impl ShelfModel {
 }
 
 fn remote_uri_matches(item: &ShelfItem, uri: &str) -> bool {
-    if item.source_uri.as_deref() == Some(uri) {
+    if item.shortcut_uri() == Some(uri) {
         return true;
     }
-    if !item.managed
-        || !item
-            .path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("url"))
-    {
+    if !item.is_shortcut() {
         return false;
     }
     fs::read_to_string(&item.path).is_ok_and(|contents| {
@@ -823,8 +975,7 @@ fn deduplicate(items: &mut Vec<ShelfItem>) {
     let mut known = HashSet::new();
     items.retain(|item| {
         let identity = item
-            .source_uri
-            .as_ref()
+            .shortcut_uri()
             .map(|uri| format!("uri:{uri}"))
             .unwrap_or_else(|| format!("path:{}", comparison_path(&item.path).display()));
         known.insert(identity)
@@ -843,6 +994,154 @@ fn ensure_unique_ids(items: &mut [ShelfItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_from_one_page_and_a_shortcut_survive_reload_independently() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        let url = "https://example.org/results";
+        let small = include_bytes!("../assets/icons/yeet-16.png");
+        let large = include_bytes!("../assets/icons/yeet-64.png");
+        model
+            .add_png(small, (16, 16), Some(url.into()), true)
+            .unwrap();
+        model
+            .add_png(large, (64, 64), Some(url.into()), true)
+            .unwrap();
+        model.toggle_pinned(1).unwrap();
+        assert!(model.add_remote_uri(url).unwrap());
+        assert!(!model.add_remote_uri(url).unwrap());
+        assert_eq!(model.items().len(), 3);
+        let reloaded = ShelfModel::load(state).unwrap();
+        assert_eq!(reloaded.items(), model.items());
+        assert_eq!(fs::read(&reloaded.items()[1].path).unwrap(), large);
+        assert_eq!(fs::read(&reloaded.items()[2].path).unwrap(), small);
+        assert!(reloaded.items()[2].pinned);
+    }
+
+    #[test]
+    fn delayed_mail_attachment_outlives_undo_but_not_the_final_transfer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+        let original = dir.path().join("original");
+        fs::write(&original, b"keep").unwrap();
+        model.add_paths([original.clone()]).unwrap();
+        let file = model.items()[0].id;
+        assert!(model.hold_transfers(&HashSet::from([file])).is_none());
+        let png = include_bytes!("../assets/icons/yeet-16.png");
+        model.add_png(png, (16, 16), None, true).unwrap();
+        let image = model.items()[0].clone();
+        let ids = HashSet::from([file, image.id]);
+        let first = model.hold_transfers(&ids).unwrap();
+        let mut removed = model.detach(|_| true).unwrap();
+        model.restore(&mut removed, true).unwrap();
+        let second = model.hold_transfers(&ids).unwrap();
+        let removed = model.detach(|_| true).unwrap();
+        model.discard(removed);
+        assert!(model.is_empty());
+        model.release_transfers(Some(first));
+        assert_eq!(fs::read(&image.path).unwrap(), png);
+
+        // A second photo with the same dimensions needs a different name
+        // even while the first is attached to a draft and off the shelf.
+        model.add_png(png, (16, 16), None, true).unwrap();
+        assert_eq!(model.items()[0].display_name(), "image-16x16-2.png");
+        model.release_transfers(Some(second));
+        assert!(!image.path.parent().unwrap().exists());
+        assert_eq!(fs::read(&model.items()[0].path).unwrap(), png);
+        assert_eq!(fs::read(original).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn transfer_cleanup_respects_pins_undo_and_explicit_removals() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+        model.add_text("pinned").unwrap();
+        model.toggle_pinned(0).unwrap();
+        model.add_text("sent").unwrap();
+        let rows = model.items().to_vec();
+        let ids = rows.iter().map(|item| item.id).collect();
+        let batch = model.hold_transfers(&ids).unwrap();
+        let mut pending = model.detach(|i| !i.pinned).unwrap();
+        model.release_transfers(Some(batch));
+        assert_eq!(model.restore(&mut pending, true).unwrap(), [rows[0].id]);
+        assert_eq!(model.items(), rows);
+
+        model.hold_transfers(&ids).unwrap();
+        model.add_text("unsent").unwrap();
+        let unsent = model.items()[0].path.clone();
+        let expired = model.detach(|i| !i.pinned).unwrap();
+        model.discard(expired);
+        assert!(!unsent.exists());
+        assert_eq!(fs::read(&rows[0].path).unwrap(), b"sent");
+        model.release_transfers(None);
+        assert!(!rows[0].path.exists());
+        assert_eq!(fs::read(&rows[1].path).unwrap(), b"pinned");
+        assert!(model.transfers.is_empty());
+    }
+
+    #[test]
+    fn attachments_have_readable_names_and_cleanup_leaves_other_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+        model.add_text("one").unwrap();
+        model.add_text("two").unwrap();
+        model
+            .add_remote_uri("https://example.org:8080/photo?x=1")
+            .unwrap();
+        model.add_remote_uri("https://example.org/another").unwrap();
+        model.add_remote_uri("https://[::1]/doc").unwrap();
+        assert!(
+            !model
+                .add_remote_uri("https://example.org/\0hidden")
+                .unwrap()
+        );
+        let names: Vec<_> = model
+            .items()
+            .iter()
+            .map(|i| i.path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "link.url",
+                "link-example.org-2.url",
+                "link-example.org.url",
+                "note-2.txt",
+                "note.txt"
+            ]
+        );
+        let sibling = model.items()[0].path.with_file_name("user file.txt");
+        fs::write(&sibling, b"keep").unwrap();
+        model.clear_all().unwrap();
+        assert_eq!(fs::read(sibling).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn failed_snippet_save_leaves_no_file_or_row_and_can_be_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("shelf.json");
+        let png = include_bytes!("../assets/icons/yeet-16.png");
+        let mut model = ShelfModel::empty(state.clone());
+        model.add_text("keep this one").unwrap();
+        let first = model.items()[0].clone();
+        let blocker = temp.path().join("shelf.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        assert!(model.add_png(png, (16, 16), None, true).is_err());
+        assert!(model.add_remote_uri("https://example.org/").is_err());
+        assert!(model.add_text("another").is_err());
+        assert_eq!(model.items(), std::slice::from_ref(&first));
+        assert_eq!(
+            fs::read_dir(temp.path().join("snippets")).unwrap().count(),
+            1
+        );
+        assert_eq!(fs::read_to_string(first.path).unwrap(), "keep this one");
+        fs::remove_dir(blocker).unwrap();
+        let report = model.add_png(png, (16, 16), None, true).unwrap();
+        assert_eq!(report.added_ids, [model.items()[0].id]);
+        assert_eq!(model.items(), ShelfModel::load(state).unwrap().items());
+    }
 
     #[test]
     fn moved_and_missing_originals_keep_their_positions_pins_and_ids() {

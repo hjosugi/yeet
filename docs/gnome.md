@@ -39,7 +39,7 @@ since v0.7.7 includes a separate zip for GNOME Shell 45–51. Install or replace
 it under your own account when you update Yeet.
 
 ```sh
-version=0.7.9
+version=0.7.10
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 archive="yeet-${version}-linux-gnome.shell-extension.zip"
 curl -fLO "$base/$archive"
@@ -87,6 +87,16 @@ files on one filesystem.
    still be usable. Undo the deletion in Files, then press Ctrl+Z on the
    shelf within five minutes. The renamed file should return with its pin.
    Pinning keeps the row after a drag. It does not back up the file.
+5. Drag a linked picture from Firefox to the shelf. Pin it and choose
+   **Copy source link** from its context menu. Paste into an unsent draft,
+   then drag the picture to the attachment area. Save and reopen the draft.
+   Check for a PNG you can view and the page address in the message body.
+   Drag a plain link from the same page. It should still be a link.
+   Try another picture without pinning. Leave Yeet running and wait over
+   five minutes before saving the draft. Check the attachment still opens.
+6. With several items on the shelf, select just one. Clear the unpinned
+   items and click **Restore to shelf** in the center. Repeat. Dragging the
+   selected row should still pick up one item. Cancel with Esc.
 
 ## Global shortcut
 

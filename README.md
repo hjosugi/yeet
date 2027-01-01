@@ -8,13 +8,15 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.9** fixes drag and drop on Windows: files go from the shelf to the
-desktop and Explorer, drops from Explorer and browsers arrive, and the
-Ctrl+Alt+Y shortcut responds. On Linux it keeps a file on the shelf when you
-rename it and immediately move it to another local folder. Drags out of the
-shelf copy by default on Linux; hold Shift as you start dragging to allow a
-move. On Windows, Explorer moves a file dropped on the same drive; hold Ctrl to
-copy. A selection with any pinned item always copies.
+**v0.7.10** keeps pictures dragged from Firefox on Wayland as PNG files.
+Drag the picture into a draft to attach it. To paste its source into the
+message, right-click the picture and choose **Copy source link** before
+dragging. Some mail apps read attachments only when saving or sending.
+Pin the picture first if you might quit Yeet or resume tomorrow.
+
+On Linux, drags out of the shelf copy by default. Hold Shift as you start
+dragging to allow a move. On Windows, Explorer moves a file dropped on the
+same drive. Hold Ctrl to copy. A selection with any pinned item always copies.
 
 **Keep the originals.** The shelf points to your files and folders, even
 when pinned. While running, Yeet follows renames and moves it can identify.
@@ -23,7 +25,7 @@ back in its original location and click **Restore to shelf** to recover the
 row and its pin. Text and images dropped as snippets have their own stored content.
 
 Removed something by mistake, or cancelled a conflict dialog in Files?
-Click **Undo** on the shelf. If it hid, reopen it with `yeet --toggle` and
+Click **Undo** on the shelf. If it hid, click the screen edge or run `yeet --toggle` and
 press **Ctrl+Z** within five minutes. Keep Yeet running until then. If you
 used Shift to move the original, undo that move in the destination app first.
 
@@ -124,9 +126,10 @@ unless it is dropped on the shelf.
 ## Running in the background
 
 The tray, shortcuts and drop targets wait for events. An empty, hidden
-shelf has no polling loop. A removal schedules a one-time cleanup after
-five minutes so the receiving program can still open snippet files. Quitting
-Yeet ends the recovery period and cleans up the removed snippets.
+shelf has no polling loop. Undo lasts five minutes. Yeet then deletes
+removed snippets, except files handed to another app by drag and drop.
+Those stay readable for up to 24 hours after the last handoff. Quitting
+Yeet ends both periods and cleans up removed snippets.
 
 Drags that reach the strip are detected by the strip itself, which is an
 ordinary drop target declared for files, URI lists, text and images. A drag
@@ -171,13 +174,14 @@ last sample and stops the timer.
 ## Current features
 
 - Drop files, folders, URI lists, text and images. Local files are normalized,
-  browser HTTP(S) references become explicit shortcuts, and unsupported or
+  ordinary HTTP(S) links become shortcuts, and unsupported or
   unavailable URIs are reported instead of silently becoming broken items.
 - Drag one item or a Ctrl-selected group back out. Cancelled drags stay on the
   shelf; accepted drops remove only unpinned items. Drags containing a pinned
   item are copy-only, so a move cannot invalidate a saved shelf entry.
 - Drag a snippet or press Ctrl+C to use its text, URL or image in another
-  app. On Linux, a group of text snippets or links is dragged as one
+  app. To insert a link or text into a message body, use Ctrl+C and paste.
+  Dragging can attach a file instead. On Linux, a group of text snippets or links is dragged as one
   selection with a line break between items. Files can save this as a
   single text document. Ordinary files still travel separately.
 - Atomic shelf persistence and single-instance argument forwarding.
@@ -250,9 +254,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.9-linux-x86_64.AppImage
-chmod +x yeet-0.7.9-linux-x86_64.AppImage
-./yeet-0.7.9-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.10-linux-x86_64.AppImage
+chmod +x yeet-0.7.10-linux-x86_64.AppImage
+./yeet-0.7.10-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -261,9 +265,9 @@ chmod +x yeet-0.7.9-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.9-linux-x86_64
-chmod +x yeetup-0.7.9-linux-x86_64
-./yeetup-0.7.9-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.10-linux-x86_64
+chmod +x yeetup-0.7.10-linux-x86_64
+./yeetup-0.7.10-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -278,7 +282,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.9
+version=0.7.10
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

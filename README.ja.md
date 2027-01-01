@@ -8,10 +8,13 @@ Yeet は Wayland と Windows で、ファイルやフォルダー、選択した
 
 ![2つのファイルを保持したYeetシェルフ](docs/screenshots/yeet-linux-dark.png)
 
-**v0.7.9** では Windows のドラッグ&ドロップを直しました。棚からデスクトップや
-エクスプローラーへ置けるようになり、エクスプローラーやブラウザーからのドロップも
-受け取れます。Ctrl+Alt+Y も反応します。Linux では、ファイルを改名した直後に
-同じディスクの別のフォルダーへ移しても、棚からそのまま使えます。
+**v0.7.10** では、Wayland の Firefox から棚に置いた画像を、PNG のまま
+メールに添付できます。出典を本文に貼るには、画像を右クリックして
+**出典リンクをコピー** を選びます。保存や送信のときに初めて添付を読み込む
+メールソフトもあります。Yeet を終了したり翌日も作業したりするなら、添付前に
+画像をピン留めしておいてください。文章やリンクを本文に入れるときは、
+棚で **Ctrl+C** を押して貼り付けます。
+
 Linux では棚からのドラッグは通常コピーで、移動するときは Shift を押しながら
 ドラッグを始めます。Windows では同じドライブへのドロップは移動になり、
 Ctrl を押すとコピーします。ピン留めした項目を含む場合は常にコピーします。
@@ -23,7 +26,7 @@ Ctrl を押すとコピーします。ピン留めした項目を含む場合は
 選択した文章や画像を直接ドロップした場合は、内容を Yeet が保存します。
 
 誤って棚から外したときや、Files の確認画面でコピーを取り消したときは、棚の
-**戻す** を押してください。棚が隠れても、5分以内なら `yeet --toggle` で
+**戻す** を押してください。棚が隠れても、5分以内なら画面端をクリックするか `yeet --toggle` で
 開き直して **Ctrl+Z** で復元できます。
 復元できるのは起動中の棚の項目だけです。Shift で移動したファイルは、
 先に移動先のアプリで移動を取り消してください。
@@ -44,6 +47,9 @@ GNOME で棚を画面端の最前面に保つには、アプリと併せて
 4. テスト用ファイルを棚でピン留めし、Files で改名します。棚の表示も変わったら
    ゴミ箱へ移し、Files で元に戻します。5分以内に棚で **Ctrl+Z** を押すと、
    ピン留めした状態で戻ります。
+5. Firefox でリンク付きの画像を棚へドラッグします。画像をピン留めし、右クリックで
+   **出典リンクをコピー** してメール本文に貼り付けます。画像を添付欄にドラッグし、
+   下書きを開き直して、PNG と出典の URL を確認します。送信は不要です。
 
 ## Quick start
 
@@ -107,9 +113,10 @@ Yeetが知るのは「dragが存在すること」だけです。中身はshelf�
 ## 常駐時の動作
 
 通知領域のアイコンやショートカット、ドロップ先はイベントを待ち受けます。空の棚を
-隠している間、定期的なポーリングは行いません。受け取り側が一時ファイルを開けるよう、
-棚から外した文章や画像の一時ファイルは5分後に一度だけ削除処理を行います。
-Yeet を終了すると復元期間が終わり、棚から外した一時ファイルも削除されます。
+隠している間、定期的なポーリングは行いません。棚から外した文章や画像は、5分間の
+取り消し期限が過ぎると削除されます。ドラッグで他のアプリに渡した一時ファイルは、
+最後に渡してから最長24時間保持します。Yeet を通常終了すると復元期間が終わり、
+棚から外した一時ファイルも削除されます。
 
 stripに届いたdragの検知はstrip自身が担います。stripはfile、URI list、text、image
 を宣言した通常のdrop targetなので、それらを運んでいないdragはそもそも渡されず、
@@ -195,9 +202,9 @@ AppImageはGTK 4のruntimeを同梱しているため、他に何もインスト
 どのディストリビューションでも動きます。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.9-linux-x86_64.AppImage
-chmod +x yeet-0.7.9-linux-x86_64.AppImage
-./yeet-0.7.9-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.10-linux-x86_64.AppImage
+chmod +x yeet-0.7.10-linux-x86_64.AppImage
+./yeet-0.7.10-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup（インストール・更新・削除）
@@ -206,9 +213,9 @@ chmod +x yeet-0.7.9-linux-x86_64.AppImage
 インストールして、書き込んだファイルを記録します。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.9-linux-x86_64
-chmod +x yeetup-0.7.9-linux-x86_64
-./yeetup-0.7.9-linux-x86_64 install      # sudo不要、~/.local へ
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.10-linux-x86_64
+chmod +x yeetup-0.7.10-linux-x86_64
+./yeetup-0.7.10-linux-x86_64 install      # sudo不要、~/.local へ
 ```
 
 以降は`yeetup update`で最新リリースへ更新、`yeetup status`で状態確認、
@@ -223,7 +230,7 @@ global shortcutは動作しません。
 現在のリリースアーカイブをダウンロードし、`/usr/local` へインストールします。
 
 ```sh
-version=0.7.9
+version=0.7.10
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

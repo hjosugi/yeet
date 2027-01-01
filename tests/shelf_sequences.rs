@@ -4,6 +4,107 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use yeet::model::{ShelfModel, simplified_path};
 
+/// Repeatedly collect pictures, source links and clipboard images, then hand
+/// them off or undo. Reopening the shelf must never turn a picture into a URL.
+#[test]
+fn pictures_and_their_sources_survive_mixed_operations() {
+    const PICTURES: [(&[u8], i32); 2] = [
+        (include_bytes!("../assets/icons/yeet-16.png"), 16),
+        (include_bytes!("../assets/icons/yeet-64.png"), 64),
+    ];
+    let sources = [
+        "https://example.org/results?a",
+        "https://example.org/results?b",
+    ];
+    for seed in [67, 710, 162, 20270101] {
+        let mut pick = picker(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        // 0..4 are two pictures from each page, 4..6 are clipboard
+        // pictures, and 6..8 are shortcuts to those same two pages.
+        let mut expected = Vec::new();
+        for step in 0..250 {
+            let case = format!("seed {seed}, step {step}");
+            let index = pick(expected.len() + 1);
+            match pick(10) {
+                0..=4 => {
+                    let kind = pick(8);
+                    let report = if kind >= 6 {
+                        model.add_remote_uri_report(sources[kind - 6])
+                    } else {
+                        let (bytes, size) = PICTURES[kind % 2];
+                        let source = sources.get(kind / 2).map(|s| s.to_string());
+                        model.add_png(bytes, (size, size), source, true)
+                    }
+                    .unwrap();
+                    if let Some((_, id, _)) = expected.iter().find(|(k, _, _)| *k == kind) {
+                        assert_eq!(report.duplicate_ids, [*id], "{case}");
+                        assert!(report.added_ids.is_empty(), "{case}");
+                    } else {
+                        assert_eq!(report.added_ids.len(), 1, "{case}");
+                        expected.insert(0, (kind, report.added_ids[0], false));
+                    }
+                }
+                5 => model = ShelfModel::load(state.clone()).unwrap(),
+                6 => {
+                    let changed = model.toggle_pinned(index).unwrap();
+                    assert_eq!(changed, index < expected.len(), "{case}");
+                    if let Some((_, _, pin)) = expected.get_mut(index) {
+                        *pin = !*pin;
+                    }
+                }
+                7 => {
+                    model.clear_unpinned().unwrap();
+                    expected.retain(|(_, _, pin)| *pin);
+                }
+                _ if index < expected.len() => {
+                    let (_, id, _) = expected[index];
+                    let path = model.items()[index].path.clone();
+                    let mut removed = model.detach(|item| item.id == id).unwrap();
+                    assert!(path.is_file(), "{case}");
+                    if pick(2) == 0 {
+                        assert_eq!(model.restore(&mut removed, true).unwrap(), [id], "{case}");
+                    } else {
+                        model.discard(removed);
+                        assert!(!path.exists(), "{case}");
+                        expected.remove(index);
+                    }
+                }
+                _ => {}
+            }
+            assert_eq!(model.items().len(), expected.len(), "{case}");
+            for (item, &(kind, id, pin)) in model.items().iter().zip(&expected) {
+                assert_eq!((item.id, item.pinned), (id, pin), "{case}");
+                let bytes = fs::read(&item.path).unwrap();
+                if kind < 6 {
+                    assert_eq!(bytes, PICTURES[kind % 2].0, "{case}");
+                    assert_eq!(
+                        item.source_uri.as_deref(),
+                        sources.get(kind / 2).copied(),
+                        "{case}"
+                    );
+                    assert_eq!(item.shortcut_uri(), None, "{case}");
+                } else {
+                    let url = sources[kind - 6];
+                    assert_eq!(item.shortcut_uri(), Some(url), "{case}");
+                    assert_eq!(
+                        bytes,
+                        format!("[InternetShortcut]\nURL={url}\n").as_bytes(),
+                        "{case}"
+                    );
+                }
+            }
+        }
+        model.clear_all().unwrap();
+        assert_eq!(
+            fs::read_dir(dir.path().join("snippets")).unwrap().count(),
+            0,
+            "seed {seed}"
+        );
+    }
+}
+
 fn picker(mut bits: u64) -> impl FnMut(usize) -> usize {
     move |limit| {
         bits ^= bits << 13;

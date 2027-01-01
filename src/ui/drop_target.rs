@@ -1,65 +1,19 @@
 //! Shelf and edge strip drop handling. Do not request data until drop.
 
+#[cfg(any(not(target_os = "windows"), test))]
+mod browser;
+#[cfg(any(not(target_os = "windows"), test))]
+mod transfer;
+
 use super::Ui;
 use gio::prelude::*;
 use gtk::{gdk, prelude::*};
 use std::path::PathBuf;
 use std::rc::Rc;
-use yeet::i18n::tr;
+#[cfg(not(target_os = "windows"))]
+use transfer::async_drop;
 use yeet::model::{AddReport, ShelfModel};
 use yeet::uri::{is_file_uri, is_web_uri};
-
-// Firefox on Wayland can advertise both UTF-8 spellings but send no bytes
-// for the first. Requesting a String from GTK loses the alternatives.
-#[cfg(any(not(target_os = "windows"), test))]
-const UTF8: &str = "text/plain;charset=utf-8";
-#[cfg(any(not(target_os = "windows"), test))]
-const SPACED_UTF8: &str = "text/plain; charset=utf-8";
-#[cfg(any(not(target_os = "windows"), test))]
-const PLAIN: &str = "text/plain";
-#[cfg(any(not(target_os = "windows"), test))]
-const PLAIN_TEXT_FORMATS: [&str; 3] = [UTF8, SPACED_UTF8, PLAIN];
-
-#[cfg(not(target_os = "windows"))]
-fn needs_text_fallback(drop: &gdk::Drop) -> bool {
-    let formats = drop.formats();
-    drop.actions().contains(gdk::DragAction::COPY)
-        && !formats.contains_type(gdk::FileList::static_type())
-        && !formats.contains_type(gdk::Texture::static_type())
-        && !formats.contain_mime_type("text/uri-list")
-        && (formats.contain_mime_type(SPACED_UTF8)
-            || (formats.contain_mime_type(UTF8) && formats.contain_mime_type(PLAIN)))
-}
-
-#[cfg(any(not(target_os = "windows"), test))]
-async fn read_drop_text(
-    formats: impl IntoIterator<Item = &'static str>,
-    mut open: impl AsyncFnMut(&'static str) -> Option<gio::InputStream>,
-) -> Option<String> {
-    for mime in formats {
-        let Some(stream) = open(mime).await else {
-            continue;
-        };
-        let buffer = gio::MemoryOutputStream::new_resizable();
-        let flags =
-            gio::OutputStreamSpliceFlags::CLOSE_SOURCE | gio::OutputStreamSpliceFlags::CLOSE_TARGET;
-        if buffer
-            .splice_future(&stream, flags, glib::Priority::DEFAULT)
-            .await
-            .is_err()
-        {
-            continue;
-        }
-        let bytes = buffer.steal_as_bytes();
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            let text = text.trim_end_matches('\0');
-            if !text.trim().is_empty() && !text.contains('\0') {
-                return Some(text.to_owned());
-            }
-        }
-    }
-    None
-}
 
 /// GTK's Win32 drop target cannot read `CF_HDROP` or plain text, so the shelf
 /// and the edge strips register Yeet's own.
@@ -200,16 +154,14 @@ pub(super) fn attach_drop_target(
     target.connect_accept(move |target, drop| {
         !shelf.drag_active.get()
             && target.actions().intersects(drop.actions())
-            && !needs_text_fallback(drop)
+            && async_drop(&drop.formats(), drop.actions()).is_none()
             && target.formats().is_some_and(|f| f.match_(&drop.formats()))
     });
-    let text_target = gtk::DropTargetAsync::new(
-        Some(gdk::ContentFormats::new(&PLAIN_TEXT_FORMATS)),
-        gdk::DragAction::COPY,
-    );
+    let async_target = gtk::DropTargetAsync::new(Some(transfer::formats()), gdk::DragAction::COPY);
     let shelf = ui.clone();
-    text_target
-        .connect_accept(move |_, drop| !shelf.drag_active.get() && needs_text_fallback(drop));
+    async_target.connect_accept(move |_, drop| {
+        !shelf.drag_active.get() && async_drop(&drop.formats(), drop.actions()).is_some()
+    });
     let enter = {
         let ui = ui.clone();
         let monitor = monitor.clone();
@@ -232,9 +184,9 @@ pub(super) fn attach_drop_target(
         let enter = enter.clone();
         target.connect_enter(move |target, _, _| enter(target.widget()));
     }
-    text_target.connect_drag_enter(move |target, _, _, _| enter(target.widget()));
+    async_target.connect_drag_enter(move |target, _, _, _| enter(target.widget()));
     target.connect_leave(move |target| leave(target.widget()));
-    text_target.connect_drag_leave(move |target, _| leave(target.widget()));
+    async_target.connect_drag_leave(move |target, _| leave(target.widget()));
     {
         let ui = ui.clone();
         let monitor = monitor.clone();
@@ -245,36 +197,17 @@ pub(super) fn attach_drop_target(
     }
     {
         let ui = ui.clone();
-        text_target.connect_drop(move |target, drop, _, _| {
+        async_target.connect_drop(move |target, drop, _, _| {
             leave(target.widget());
-            let drop = drop.clone();
-            let ui = ui.clone();
-            let monitor = monitor.clone();
-            glib::spawn_future_local(async move {
-                let formats = drop.formats();
-                let offered = PLAIN_TEXT_FORMATS
-                    .into_iter()
-                    .filter(|mime| formats.contain_mime_type(mime));
-                let text = read_drop_text(offered, async |mime| {
-                    drop.read_future(&[mime], glib::Priority::DEFAULT)
-                        .await
-                        .ok()
-                        .map(|(stream, _)| stream)
-                })
-                .await;
-                let accepted =
-                    text.is_some_and(|text| receive_drop(&ui, &text.to_value(), monitor.as_ref()));
-                drop.finish(if accepted {
-                    gdk::DragAction::COPY
-                } else {
-                    gdk::DragAction::empty()
-                });
-            });
+            let Some(kind) = async_drop(&drop.formats(), drop.actions()) else {
+                return false;
+            };
+            glib::spawn_future_local(kind.finish(ui.clone(), drop.clone(), monitor.clone()));
             true
         });
     }
     widget.add_controller(target);
-    widget.add_controller(text_target);
+    widget.add_controller(async_target);
 }
 
 pub(super) fn receive_drop(
@@ -295,25 +228,12 @@ pub(super) fn receive_drop(
                 .add_text_report(&text, deduplicate_items)
         }
     } else if let Ok(texture) = value.get::<gdk::Texture>() {
-        let path = match ui.model.borrow().managed_path("png") {
-            Ok(path) => path,
-            Err(error) => {
-                eprintln!("yeet: {error}");
-                return false;
-            }
-        };
-        if let Err(error) = texture.save_to_png(&path) {
-            eprintln!("yeet: image drop failed: {error}");
-            return false;
-        }
-        ui.model
-            .borrow_mut()
-            .add_managed_path_with_mime(
-                path,
-                tr("image_snippet").to_owned(),
-                Some("image/png".to_owned()),
-            )
-            .map(AddReport::for_added)
+        ui.model.borrow_mut().add_png(
+            &texture.save_to_png_bytes(),
+            (texture.width(), texture.height()),
+            None,
+            deduplicate_items,
+        )
     } else {
         return false;
     };
@@ -422,53 +342,6 @@ fn looks_like_uri(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn stream(bytes: &[u8]) -> gio::InputStream {
-        gio::MemoryInputStream::from_bytes(&glib::Bytes::from(bytes)).upcast()
-    }
-
-    #[test]
-    fn empty_firefox_format_falls_back_once_and_preserves_selection() {
-        let text = "  明日の打ち合わせ – café 🍵\n\nsecond line\n";
-        let mut requested = Vec::new();
-        let result =
-            glib::MainContext::new().block_on(read_drop_text(PLAIN_TEXT_FORMATS, async |mime| {
-                requested.push(mime);
-                match mime {
-                    "text/plain;charset=utf-8" => Some(stream(b"")),
-                    "text/plain; charset=utf-8" => Some(stream(text.as_bytes())),
-                    _ => panic!("read past the first usable selection"),
-                }
-            }));
-        assert_eq!(requested, [UTF8, SPACED_UTF8]);
-        assert_eq!(result.as_deref(), Some(text));
-    }
-
-    #[test]
-    fn failed_or_invalid_transfers_fall_back_to_plain_text() {
-        let result =
-            glib::MainContext::new().block_on(read_drop_text(PLAIN_TEXT_FORMATS, async |mime| {
-                match mime {
-                    UTF8 => None,
-                    SPACED_UTF8 => Some(stream(&[0xff, 0xfe])),
-                    _ => Some(stream(b"last choice\0")),
-                }
-            }));
-        assert_eq!(result.as_deref(), Some("last choice"));
-    }
-
-    #[test]
-    fn unusable_text_is_rejected_instead_of_confirming_an_empty_drop() {
-        let result =
-            glib::MainContext::new().block_on(read_drop_text(PLAIN_TEXT_FORMATS, async |mime| {
-                match mime {
-                    UTF8 => Some(stream(b"\0")),
-                    SPACED_UTF8 => Some(stream(b"  \n\t")),
-                    _ => Some(stream(b"a\0b")),
-                }
-            }));
-        assert_eq!(result, None);
-    }
 
     #[test]
     fn uri_list_keeps_multiple_files_directories_and_remote_urls() {

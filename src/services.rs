@@ -48,11 +48,14 @@ mod backend {
 
     pub struct Backend {
         count: Arc<AtomicUsize>,
+        changed: Sender<()>,
     }
 
     impl Backend {
         pub fn update_count(&self, count: usize) {
             self.count.store(count, Ordering::Relaxed);
+            // Refresh menu translations even when the item count didn't change.
+            let _ = self.changed.try_send(());
         }
     }
 
@@ -80,7 +83,7 @@ mod backend {
             ksni::ToolTip {
                 icon_name: self.icon_name(),
                 title: "Yeet".to_owned(),
-                description: format!("{count} item(s) on the shelf"),
+                description: yeet::i18n::shelf_count(count),
                 ..Default::default()
             }
         }
@@ -196,6 +199,7 @@ mod backend {
     pub fn install(sender: Sender<DesktopAction>) -> Backend {
         let count = Arc::new(AtomicUsize::new(0));
         let thread_count = count.clone();
+        let (changed, updates) = async_channel::bounded(1);
         std::thread::Builder::new()
             .name("yeet-desktop-services".to_owned())
             .spawn(move || {
@@ -214,12 +218,15 @@ mod backend {
                         sender: sender.clone(),
                         count: thread_count,
                     };
-                    let _tray_handle = register_tray(tray).await;
-                    std::future::pending::<()>().await;
+                    if let Some(handle) = register_tray(tray).await {
+                        while updates.recv().await.is_ok() {
+                            handle.update(|_| ()).await;
+                        }
+                    }
                 });
             })
             .expect("desktop services thread");
-        Backend { count }
+        Backend { count, changed }
     }
 }
 
@@ -503,12 +510,7 @@ mod backend {
     }
 
     fn copy_tooltip(destination: &mut [u16; 128], count: usize) {
-        let key = if count == 1 {
-            "tray_tooltip_one"
-        } else {
-            "tray_tooltip_many"
-        };
-        let tooltip = tr(key).replace("{count}", &count.to_string());
+        let tooltip = yeet::i18n::shelf_count(count);
         let encoded = tooltip.encode_utf16().take(destination.len() - 1);
         destination.fill(0);
         for (target, value) in destination.iter_mut().zip(encoded) {
