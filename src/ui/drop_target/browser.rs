@@ -65,7 +65,7 @@ pub(super) async fn read(
             continue;
         };
         let decoded = gio::spawn_blocking(move || {
-            gdk::Texture::from_bytes(&bytes).map(|texture| {
+            crate::ui::image::decode(&bytes).map(|texture| {
                 (
                     texture.save_to_png_bytes(),
                     (texture.width(), texture.height()),
@@ -219,6 +219,28 @@ mod tests {
             assert_eq!(source.as_deref(), Some(PAGE));
             assert_eq!(reads, [MOZ_URL, "image/png", "image/jpeg"]);
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn webp_only_offer_keeps_both_the_image_and_source() {
+        let image = include_bytes!("../../../tests/fixtures/browser-3x2.webp");
+        let (item, reads) = receive(&[("image/webp", image), ("text/uri-list", PAGE.as_bytes())]);
+        let Some(BrowserItem::Picture { png, size, source }) = item else {
+            panic!("a WebP drop must not turn into a shortcut");
+        };
+        assert_eq!(reads, ["text/uri-list", "image/webp"]);
+        assert_eq!(source.as_deref(), Some(PAGE));
+        assert_eq!(size, (3, 2));
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let (item, _) = receive(&[
+            ("image/webp", &image[..20]),
+            ("text/uri-list", PAGE.as_bytes()),
+        ]);
+        let Some(BrowserItem::Uris(uris)) = item else {
+            panic!("a broken image should still leave the source link");
+        };
+        assert_eq!(uris.remote_uris, [PAGE]);
     }
 
     #[test]

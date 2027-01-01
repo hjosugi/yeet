@@ -32,6 +32,16 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.13" date="2027-01-02">
+      <description>
+        <p>Preview WebP pictures on Linux even when the system image loader
+        is missing. Thumbnails and WebP pictures dragged from a browser use
+        the same fallback in the Nix package and AppImage.</p>
+        <p>Compare pictures with the left and right arrow keys. Copy the
+        picture or its source link separately. When you pin an item in a
+        long list, its row stays under the pointer.</p>
+      </description>
+    </release>
     <release version="0.7.12" date="2027-01-01">
       <description>
         <p>Press Ctrl+C in a preview to copy that item or the text you

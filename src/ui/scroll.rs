@@ -5,6 +5,56 @@ use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
+/// The location of a row acted on directly, independent of the selection.
+/// In particular Ctrl+A can include hundreds of rows above the pointer.
+#[derive(Clone, Copy)]
+pub(super) struct Position {
+    index: i32,
+    offset: f64,
+}
+
+impl Position {
+    pub(super) fn capture(list: &gtk::ListBox, index: usize) -> Option<Self> {
+        let index = i32::try_from(index).ok()?;
+        let adjustment = list.adjustment()?;
+        let bounds = list.row_at_index(index)?.allocation();
+        let offset = f64::from(bounds.y()) - adjustment.value();
+        (offset < adjustment.page_size() && offset + f64::from(bounds.height()) > 0.)
+            .then_some(Self { index, offset })
+    }
+
+    pub(super) fn restore(self, list: &gtk::ListBox) -> bool {
+        let Some(adjustment) = list.adjustment() else {
+            return false;
+        };
+        let Some(row) = list
+            .row_at_index(self.index)
+            .or_else(|| list.row_at_index(self.index - 1))
+            .filter(|row| row.is_selected())
+        else {
+            return false;
+        };
+        row.grab_focus();
+        row.add_tick_callback(move |row, _| {
+            if !row.is_focus() {
+                return glib::ControlFlow::Break;
+            }
+            if row.height() == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            align(row, &adjustment, self.offset);
+            glib::ControlFlow::Break
+        });
+        true
+    }
+}
+
+fn align(row: &impl IsA<gtk::Widget>, adjustment: &gtk::Adjustment, offset: f64) {
+    let bounds = row.allocation();
+    let max_offset = (adjustment.page_size() - f64::from(bounds.height())).max(0.);
+    adjustment.set_value(f64::from(bounds.y()) - offset.clamp(0., max_offset));
+}
+
 // The rows already have their new heights by the time GTK emits "changed".
 // Remember which ones were on screen, including after a manual scroll.
 fn visible_rows(list: &gtk::ListBox, adjustment: &gtk::Adjustment) -> Option<RangeInclusive<i32>> {
@@ -20,15 +70,24 @@ fn visible_rows(list: &gtk::ListBox, adjustment: &gtk::Adjustment) -> Option<Ran
 pub(super) fn install(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
     list.set_adjustment(Some(adjustment));
     let visible = Rc::new(Cell::new(None));
+    // GTK can clamp the value to a smaller page *before* "changed",
+    // while row_at_y still uses the old allocations. That isn't a user
+    // scroll and must not replace our last known visible rows.
+    let bounds = |a: &gtk::Adjustment| (a.upper(), a.page_size());
+    let layout = Rc::new(Cell::new(bounds(adjustment)));
+    let last_layout = layout.clone();
     let last = visible.clone();
     let weak = list.downgrade();
     adjustment.connect_value_changed(move |adjustment| {
-        if let Some(list) = weak.upgrade() {
+        if last_layout.get() == bounds(adjustment)
+            && let Some(list) = weak.upgrade()
+        {
             last.set(visible_rows(&list, adjustment));
         }
     });
     let weak = list.downgrade();
     adjustment.connect_changed(move |adjustment| {
+        layout.set(bounds(adjustment));
         if let Some(list) = weak.upgrade()
             && let Some(previous) = visible.replace(visible_rows(&list, adjustment))
         {
@@ -48,9 +107,7 @@ pub(super) fn install(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
         let offset = f64::from(start.allocation().y()) - adjustment.value();
         list.add_tick_callback(move |list, _| {
             if let Some(row) = list.focus_child() {
-                let bounds = row.allocation();
-                let max_offset = (adjustment.page_size() - f64::from(bounds.height())).max(0.);
-                adjustment.set_value(f64::from(bounds.y()) - offset.clamp(0., max_offset));
+                align(&row, &adjustment, offset);
             }
             glib::ControlFlow::Break
         });
@@ -67,10 +124,15 @@ fn keep_row_visible(
 ) {
     let value = adjustment.value();
     let page = adjustment.page_size();
-    let focus = list
-        .focus_child()
-        .and_downcast::<gtk::ListBoxRow>()
-        .filter(|row| previous.contains(&row.index()));
+    let focus = list.focus_child().and_downcast::<gtk::ListBoxRow>();
+    // The user scrolled away deliberately. Ctrl+A doesn't make the
+    // partially visible row at the bottom the new focus.
+    if focus
+        .as_ref()
+        .is_some_and(|row| !previous.contains(&row.index()))
+    {
+        return;
+    }
     let focused = focus.as_ref().map(|row| row.allocation());
     let clipped = list.selected_rows().into_iter().chain(focus).filter(|row| {
         let bounds = row.allocation();
@@ -175,6 +237,22 @@ fn resizing_rows_keeps_the_visible_focus_but_respects_manual_scrolling() {
             assert!(visible(&row), "row {index} disappeared at height {height}");
             assert!(row.is_focus() && row.is_selected());
         }
+    }
+    // Making room for a larger toolbar can first make wrapped rows
+    // shorter, then taller as the new font reaches them. GTK can clamp
+    // the old scroll value before announcing the new page dimensions.
+    resize(57);
+    list.row_at_index(205).unwrap().grab_focus();
+    let active = list.row_at_index(202).unwrap();
+    active.grab_focus();
+    list.select_all();
+    settle();
+    for height in [52, 99, 88, 57, 52] {
+        resize(height);
+        assert!(
+            visible(&active),
+            "all selected, lost row at height {height}"
+        );
     }
     adjustment.set_value(0.);
     settle();

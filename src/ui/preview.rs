@@ -1,6 +1,8 @@
 //! A single preview window layout for images, PDFs and text snippets.
 
-use super::{KeyboardAction, Ui, drag_source, keyboard_action, open_path, show_message};
+mod window;
+
+use super::{Ui, open_path, show_message};
 use gtk::prelude::*;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -8,23 +10,20 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use uuid::Uuid;
 use yeet::i18n::tr;
-use yeet::model::ShelfItem;
+use yeet::model::{ShelfItem, excerpt_line};
 
 impl Ui {
-    pub(super) fn preview_path(self: &Rc<Self>, path: &Path) {
+    pub(super) fn preview_item(self: &Rc<Self>, index: usize) {
         let model = self.model.borrow();
-        let Some(index) = model
-            .items()
-            .iter()
-            .position(|item| item.path == path && item.is_available())
-        else {
-            self.report_missing(path);
+        let Some(item) = model.items().get(index).cloned() else {
             return;
         };
+        let path = &item.path;
+        if !item.is_available() {
+            self.report_missing(path);
+            return;
+        }
         let title = super::rows::display_titles(model.items()).swap_remove(index);
-        let item = model.items()[index].clone();
-        let source_uri = item.source_uri.clone();
-        let snippet = item.managed;
         drop(model);
         let window = gtk::Window::builder()
             .title(&title)
@@ -32,60 +31,15 @@ impl Ui {
             .default_height(520)
             .transient_for(&self.shelf)
             .build();
-        if is_image(path) {
-            let Ok(texture) = gtk::gdk::Texture::from_file(&gio::File::for_path(path)) else {
-                let detail = if File::open(path).is_err() {
-                    tr("preview_unreadable")
-                } else {
-                    tr("preview_image_invalid")
-                };
-                show_message(
-                    &self.shelf,
-                    tr("preview_failed"),
-                    &format!("{title}\n\n{detail}"),
-                );
-                return;
-            };
-            let image = gtk::Picture::for_paintable(&texture);
-            image.set_content_fit(gtk::ContentFit::ScaleDown);
-            image.set_alternative_text(Some(&title));
-            if let Some(source) = source_uri {
-                let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                image.set_vexpand(true);
-                content.append(&image);
-                let attribution = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                attribution.set_margin_start(8);
-                attribution.set_margin_end(8);
-                attribution.set_margin_bottom(8);
-                let address = gtk::Label::new(Some(&source));
-                address.set_hexpand(true);
-                address.set_selectable(true);
-                address.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                address.set_tooltip_text(Some(&source));
-                attribution.append(&address);
-                let copy = gtk::Button::with_label(tr("copy_source"));
-                copy.connect_clicked(move |button| {
-                    button.clipboard().set_text(&source);
-                    button.set_label(tr("source_copied"));
-                    let weak = button.downgrade();
-                    glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-                        if let Some(button) = weak.upgrade() {
-                            button.set_label(tr("copy_source"));
-                        }
-                    });
-                });
-                attribution.append(&copy);
-                content.append(&attribution);
-                window.set_child(Some(&content));
-            } else {
-                window.set_child(Some(&image));
-            }
+        let page = if is_image(path) {
+            image_page(&item, &title)
         } else if is_pdf(path) {
             match render_pdf_first_page(path) {
                 Ok(preview) => {
                     window.set_title(Some(&format!("{} — {title}", tr("pdf_preview"))));
-                    window.set_child(Some(&picture(&preview, tr("pdf_preview"))));
+                    let page = picture(&preview, tr("pdf_preview"));
                     window.connect_destroy(move |_| cleanup_preview_file(&preview));
+                    page.upcast()
                 }
                 Err(error) => {
                     eprintln!(
@@ -97,7 +51,8 @@ impl Ui {
                 }
             }
         } else if is_text(path) {
-            if snippet {
+            let source_uri = item.source_uri.clone();
+            if item.managed {
                 window.set_title(Some(tr(if source_uri.is_some() {
                     "link_preview"
                 } else {
@@ -138,7 +93,7 @@ impl Ui {
                 gtk::accessible::Property::MultiLine(true),
             ]);
             let scroll = gtk::ScrolledWindow::builder().child(&view).build();
-            window.set_child(Some(&scroll));
+            scroll.upcast()
         } else if cfg!(target_os = "windows") && is_program(path) {
             // Looking at a file must not run it.
             self.reveal_path(path);
@@ -146,9 +101,65 @@ impl Ui {
         } else {
             open_path(path);
             return;
-        }
-        configure_preview_window(&window, self, item);
-        window.present();
+        };
+        window::present(&window, self, item, page);
+    }
+}
+
+fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
+    let Ok(texture) = super::image::load(&item.path) else {
+        // Leave navigation available even when one revision is broken.
+        let detail = if File::open(&item.path).is_err() {
+            tr("preview_unreadable")
+        } else {
+            tr("preview_image_invalid")
+        };
+        let error = gtk::Label::new(Some(&format!(
+            "{}\n{title}\n\n{detail}",
+            tr("preview_failed")
+        )));
+        error.set_wrap(true);
+        error.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        error.set_justify(gtk::Justification::Center);
+        error.set_max_width_chars(44);
+        return error.upcast();
+    };
+    let image = gtk::Picture::for_paintable(&texture);
+    image.set_content_fit(gtk::ContentFit::ScaleDown);
+    image.set_alternative_text(Some(title));
+    if let Some(source) = item.source_uri.clone() {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        // GTK otherwise focuses and selects the address on open. A plain
+        // Ctrl+C must copy the picture until the reader selects text.
+        image.set_focusable(true);
+        image.set_vexpand(true);
+        content.append(&image);
+        let attribution = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        attribution.set_margin_start(8);
+        attribution.set_margin_end(8);
+        attribution.set_margin_bottom(8);
+        let address = gtk::Label::new(Some(&source));
+        address.set_hexpand(true);
+        address.set_selectable(true);
+        address.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        address.set_tooltip_text(Some(&source));
+        attribution.append(&address);
+        let copy = gtk::Button::with_label(tr("copy_source"));
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&source);
+            button.set_label(tr("source_copied"));
+            let weak = button.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                if let Some(button) = weak.upgrade() {
+                    button.set_label(tr("copy_source"));
+                }
+            });
+        });
+        attribution.append(&copy);
+        content.append(&attribution);
+        content.upcast()
+    } else {
+        image.upcast()
     }
 }
 
@@ -162,16 +173,6 @@ fn picture(path: &Path, label: &str) -> gtk::Picture {
 
 const TEXT_LIMIT: usize = 256 * 1024;
 
-// Only abbreviate the tooltip. The clipboard and preview need the full URL.
-pub(super) fn excerpt_line(line: &str, limit: usize) -> String {
-    let mut chars = line.chars();
-    let mut part = chars.by_ref().take(limit).collect::<String>();
-    if chars.next().is_some() {
-        part.push('…');
-    }
-    part
-}
-
 // A captured passage can start with the exact URL of another row. Include
 // the next lines on hover without reading a whole document or changing its
 // saved contents.
@@ -183,12 +184,16 @@ pub(super) fn text_excerpt(path: &Path) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     let text = String::from_utf8_lossy(&bytes).replace('\0', "�");
-    let lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
-    let excerpt = lines
+    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    let mut excerpt = lines
+        .by_ref()
         .take(3)
         .map(|line| excerpt_line(line, 80))
         .collect::<Vec<_>>()
         .join("\n");
+    if lines.next().is_some() && !excerpt.ends_with('…') {
+        excerpt.push('…');
+    }
     (!excerpt.is_empty()).then_some(excerpt)
 }
 
@@ -271,61 +276,6 @@ fn is_program(path: &Path) -> bool {
                     | "reg"
             )
         })
-}
-
-fn has_selected_text(widget: gtk::Widget) -> bool {
-    widget
-        .downcast_ref::<gtk::TextView>()
-        .is_some_and(|view| view.buffer().has_selection())
-        || widget
-            .downcast_ref::<gtk::Label>()
-            .is_some_and(|label| label.selection_bounds().is_some())
-}
-
-fn copy_preview_item(window: &gtk::Window, item: &ShelfItem) {
-    if !item.is_available() {
-        show_message(window, tr("missing_file"), &item.display_name());
-    } else if !drag_source::copy_items(&[item], &window.clipboard()) {
-        show_message(window, tr("copy_failed"), &item.display_name());
-    }
-}
-
-fn configure_preview_window(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem) {
-    window.set_accessible_role(gtk::AccessibleRole::Dialog);
-    window.update_property(&[
-        gtk::accessible::Property::Label(tr("preview")),
-        gtk::accessible::Property::Description(tr("preview_help")),
-        gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
-    ]);
-    super::close_on_escape(window);
-
-    // The shelf selection may include other revisions, or change while the
-    // preview is open. Track the displayed item through a rename by its ID.
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let model = Rc::downgrade(&ui.model);
-    keys.connect_key_pressed(move |controller, key, _, modifiers| {
-        if keyboard_action(key, modifiers) != Some(KeyboardAction::Copy) {
-            return glib::Propagation::Proceed;
-        }
-        let Some(window) = controller.widget().and_downcast::<gtk::Window>() else {
-            return glib::Propagation::Proceed;
-        };
-        if gtk::prelude::GtkWindowExt::focus(&window).is_some_and(has_selected_text) {
-            return glib::Propagation::Proceed;
-        }
-        let current = model.upgrade().and_then(|model| {
-            model
-                .borrow()
-                .items()
-                .iter()
-                .find(|item| item.id == opened.id)
-                .cloned()
-        });
-        copy_preview_item(&window, current.as_ref().unwrap_or(&opened));
-        glib::Propagation::Stop
-    });
-    window.add_controller(keys);
 }
 
 pub(super) fn is_image(path: &Path) -> bool {
@@ -472,6 +422,8 @@ mod tests {
     fn an_excerpt_distinguishes_a_quote_starting_with_a_link_from_the_link_alone() {
         let file = tempfile::NamedTempFile::new().unwrap();
         assert_eq!(text_excerpt(file.path()), None);
+        fs::write(file.path(), "one\ntwo\nthree\nfour").unwrap();
+        assert_eq!(text_excerpt(file.path()).unwrap(), "one\ntwo\nthree…");
         let url = "https://example.org/notes";
         let contents = format!("{url}\r\n\n明日の相談会\0 🍵\n{}\nmore", "a".repeat(4096));
         fs::write(file.path(), &contents).unwrap();

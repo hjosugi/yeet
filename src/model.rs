@@ -3,7 +3,7 @@ use crate::uri::is_web_uri;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -105,6 +105,9 @@ impl ShelfItem {
     }
 
     pub fn display_name(&self) -> String {
+        if let Some(link) = self.shortcut_uri() {
+            return excerpt_line(link, 80);
+        }
         if let Some(name) = &self.name {
             return name.clone();
         }
@@ -112,6 +115,45 @@ impl ShelfItem {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.path.display().to_string())
+    }
+}
+
+/// Titles and tooltips may abbreviate a passage. Never shorten the text
+/// that goes on the clipboard or the address stored in a shortcut.
+pub fn excerpt_line(text: &str, limit: usize) -> String {
+    let mut lines = text.lines();
+    let mut chars = lines.next().unwrap_or_default().trim_end().chars();
+    let mut part = chars.by_ref().take(limit).collect::<String>();
+    if chars.next().is_some() || lines.any(|line| !line.trim().is_empty()) {
+        part.push('…');
+    }
+    part
+}
+
+const NOTE_TITLE_LIMIT: usize = 64;
+
+// Older shelves omitted the ellipsis. Check a bounded prefix once at load
+// time so the restored title also matches the duplicate filter.
+fn update_note_title(item: &mut ShelfItem, size: u64) {
+    if item.mime_type.as_deref() != Some("text/plain") {
+        return;
+    }
+    let Some(name) = item.name.as_mut() else {
+        return;
+    };
+    if size <= name.len() as u64 || name.chars().count() > NOTE_TITLE_LIMIT {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if fs::File::open(&item.path)
+        .and_then(|f| f.take(1024).read_to_end(&mut bytes))
+        .is_ok()
+        && let Some(rest) = String::from_utf8_lossy(&bytes)
+            .trim()
+            .strip_prefix(name.as_str())
+        && !rest.is_empty()
+    {
+        name.push('…');
     }
 }
 
@@ -178,6 +220,13 @@ struct Transfer {
 pub struct RemovedItems(Vec<(usize, ShelfItem)>);
 
 impl RemovedItems {
+    pub fn single_index(&self) -> Option<usize> {
+        match self.0.as_slice() {
+            [(index, _)] => Some(*index),
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -269,7 +318,13 @@ impl ShelfModel {
         let stored_count = items.len();
         items.retain_mut(|item| {
             if item.managed {
-                return item.path.exists();
+                let Ok(metadata) = item.path.metadata() else {
+                    return false;
+                };
+                if metadata.is_file() {
+                    update_note_title(item, metadata.len());
+                }
+                return true;
             }
             // Shelves saved by 0.7.8 and earlier hold verbatim paths.
             item.path = simplified_path(std::mem::take(&mut item.path));
@@ -650,10 +705,11 @@ impl ShelfModel {
     /// Only use the short display name as a fast filter. Two selections
     /// starting with the same line can still have different contents.
     pub fn add_text_report(&mut self, text: &str, deduplicate: bool) -> io::Result<AddReport> {
-        let Some(first) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        let trimmed = text.trim_start();
+        if trimmed.is_empty() {
             return Ok(AddReport::default());
-        };
-        let name: String = first.chars().take(64).collect();
+        }
+        let name = excerpt_line(trimmed, NOTE_TITLE_LIMIT);
         if deduplicate
             && let Some(item) = self.items.iter().find(|item| {
                 item.managed
@@ -880,7 +936,7 @@ impl ShelfModel {
         {
             return Ok(AddReport::duplicate(item));
         }
-        let name = uri.chars().take(80).collect();
+        let name = excerpt_line(uri, 80);
         let shortcut = format!("[InternetShortcut]\nURL={uri}\n");
         let stem = glib::Uri::parse(uri, glib::UriFlags::NONE)
             .ok()
@@ -1738,6 +1794,42 @@ mod tests {
 
         assert_eq!(model.items().len(), 2);
         assert_ne!(model.items()[0].id, model.items()[1].id);
+    }
+
+    #[test]
+    fn ellipses_identify_clipped_notes_and_links_without_changing_the_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        let exact = "茶🍵".repeat(32);
+        let longer = format!("{exact}会");
+        let lines = "  講座のご案内  \r\n\n明日も開催します。";
+        for (note, title) in [
+            (format!("\n{exact}\n "), exact.clone()),
+            (longer.clone(), format!("{exact}…")),
+            (lines.into(), "講座のご案内…".into()),
+        ] {
+            model.add_text(&note).unwrap();
+            let item = &model.items()[0];
+            assert_eq!(item.display_name(), title);
+            assert_eq!(fs::read_to_string(&item.path).unwrap(), note);
+        }
+        // Simulate a shelf saved before the truncation marker was added.
+        model.items[1].name = Some(exact.clone());
+        model.items[0].name = Some("講座のご案内".into());
+        model.save().unwrap();
+        let mut model = ShelfModel::load(state).unwrap();
+        assert_eq!(model.items()[2].display_name(), exact);
+        assert_eq!(model.items()[1].display_name(), format!("{exact}…"));
+        assert_eq!(model.items()[0].display_name(), "講座のご案内…");
+        for note in [&longer[..], lines] {
+            assert_eq!(model.add_text_report(note, true).unwrap().added, 0);
+        }
+        let link = format!("https://example.org/{}", "a".repeat(60));
+        let full = format!("{link}?revision=3");
+        model.add_remote_uri(&full).unwrap();
+        assert_eq!(model.items()[0].display_name(), format!("{link}…"));
+        assert_eq!(model.items()[0].shortcut_uri(), Some(full.as_str()));
     }
 
     #[test]

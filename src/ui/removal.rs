@@ -2,7 +2,7 @@
 //! later. Removing a row must not invalidate the handoff. The same grace
 //! period lets the user recover a mistakenly removed batch without a dialog.
 
-use super::{Ui, set_button_accessibility};
+use super::{Ui, scroll::Position, set_button_accessibility};
 use gtk::prelude::{ButtonExt, WidgetExt};
 use std::collections::HashSet;
 use std::path::Path;
@@ -21,6 +21,7 @@ pub(super) struct Removal {
     id: Uuid,
     items: RemovedItems,
     selection: HashSet<Uuid>,
+    position: Option<Position>,
     state: RemovalState,
 }
 
@@ -109,6 +110,7 @@ fn a_missing_original_can_be_retried_without_blocking_the_previous_undo() {
             id: Uuid::new_v4(),
             items: model.detach(|_| true).unwrap(),
             selection: HashSet::new(),
+            position: None,
             state: RemovalState::Undoable,
         });
     }
@@ -149,27 +151,38 @@ impl Ui {
         self.hide_after_removal();
     }
 
-    pub(super) fn detach(self: &Rc<Self>, matches: impl Fn(&ShelfItem) -> bool) {
+    pub(super) fn detach(
+        self: &Rc<Self>,
+        matches: impl Fn(&ShelfItem) -> bool,
+    ) -> Option<Position> {
         let removed = match self.model.borrow_mut().detach(matches) {
             Ok(removed) if !removed.is_empty() => removed,
-            Ok(_) => return,
+            Ok(_) => return None,
             Err(error) => {
                 eprintln!("yeet: {error:#}");
-                return;
+                return None;
             }
         };
-        self.remember_removal(removed, RemovalState::Undoable);
+        self.remember_removal(removed, RemovalState::Undoable)
     }
 
-    pub(super) fn remember_removal(self: &Rc<Self>, items: RemovedItems, state: RemovalState) {
+    pub(super) fn remember_removal(
+        self: &Rc<Self>,
+        items: RemovedItems,
+        state: RemovalState,
+    ) -> Option<Position> {
         let id = Uuid::new_v4();
         // Clearing or dragging the entire shelf can affect many more items
         // than the user had selected. Undo must not arm them all for dragging.
         let selection = self.selected.borrow().clone();
+        let position = items
+            .single_index()
+            .and_then(|index| Position::capture(&self.list, index));
         self.removals.borrow_mut().push(Removal {
             id,
             items,
             selection,
+            position,
             state,
         });
         self.update_recovery();
@@ -179,6 +192,7 @@ impl Ui {
                 ui.expire_removal(id);
             }
         });
+        position
     }
 
     fn expire_removal(self: &Rc<Self>, id: Uuid) {
@@ -313,6 +327,7 @@ impl Ui {
                 selected.insert(*first);
             }
         }
+        let position = entry.position;
         if !entry.items.is_empty() {
             let previous = match entry.state {
                 RemovalState::WaitingForRetry(count) => count,
@@ -327,7 +342,7 @@ impl Ui {
                 .borrow_mut()
                 .sync(self, self.model.borrow().items());
         } else {
-            self.refresh();
+            self.refresh_at(position);
         }
     }
 
@@ -395,7 +410,7 @@ impl Ui {
         else {
             return;
         };
-        self.detach(|item| ids.contains(&item.id));
+        let position = self.detach(|item| ids.contains(&item.id));
         // The context menu, row button and Delete key should leave the
         // same neighbour selected, even at the end of a long shelf.
         {
@@ -408,7 +423,7 @@ impl Ui {
                 selected.insert(next.id);
             }
         }
-        self.refresh();
+        self.refresh_at(position);
         self.hide_after_removal();
     }
 

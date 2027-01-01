@@ -1,11 +1,13 @@
 mod drag_source;
 mod drop_target;
+mod image;
 #[cfg_attr(target_os = "windows", path = "ui/originals_windows.rs")]
 mod originals;
 mod preview;
 mod removal;
 mod rows;
 mod scroll;
+mod thumbnail;
 
 // Keep the literal MIME spellings in sync on the two sides of a drag.
 #[cfg(any(not(target_os = "windows"), test))]
@@ -63,6 +65,7 @@ pub struct Ui {
     next_pin: gtk::Button,
     refreshing: Cell<bool>,
     empty: gtk::Label,
+    reopen_hint: gtk::Label,
     restore_empty: gtk::Button,
     hide_button: gtk::Button,
     clear_button: gtk::Button,
@@ -97,6 +100,8 @@ pub struct Ui {
     drag_generation: Cell<u64>,
     desktop_services: RefCell<Option<DesktopServices>>,
     drag_active: Cell<bool>,
+    #[cfg(not(target_os = "windows"))]
+    current_drag: glib::WeakRef<gdk::Drag>,
     #[cfg(target_os = "linux")]
     pending_x11_drop: RefCell<Option<drag_source::X11Drop>>,
     /// Set once the user grabs the move handle.
@@ -152,6 +157,7 @@ impl Ui {
             .build();
         shelf.add_css_class("yeet-shelf");
         shelf.set_accessible_role(gtk::AccessibleRole::Dialog);
+        follow_text_scale(&shelf);
         platform::configure_shelf(&shelf, settings.edge);
 
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -180,7 +186,7 @@ impl Ui {
         count.set_hexpand(true);
         count.set_xalign(0.0);
         count.set_accessible_role(gtk::AccessibleRole::Status);
-        let hide = gtk::Button::from_icon_name("window-minimize-symbolic");
+        let hide = gtk::Button::new();
         hide.add_css_class("flat");
         header.append(&move_handle);
         let drag_all = gtk::Label::new(None);
@@ -216,8 +222,8 @@ impl Ui {
         // Keep a stable button. Replacing a label's link while GTK handles
         // that link's release can destroy its active event controller.
         let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        placeholder.set_margin_top(24);
-        placeholder.set_margin_bottom(24);
+        placeholder.set_margin_top(12);
+        placeholder.set_margin_bottom(12);
         placeholder.set_valign(gtk::Align::Center);
         placeholder.append(&empty);
         let restore_empty = gtk::Button::with_label(tr("restore_items"));
@@ -228,6 +234,11 @@ impl Ui {
             label.set_justify(gtk::Justification::Center);
         }
         placeholder.append(&restore_empty);
+        let reopen_hint = gtk::Label::new(None);
+        reopen_hint.set_wrap(true);
+        reopen_hint.set_max_width_chars(24);
+        reopen_hint.set_justify(gtk::Justification::Center);
+        placeholder.append(&reopen_hint);
         list.set_placeholder(Some(&placeholder));
         // GtkListBox already scrolls to its cursor. Scrolling the viewport
         // too can take us back to the top when the list itself gets focus
@@ -341,6 +352,7 @@ impl Ui {
             next_pin,
             refreshing: Cell::new(false),
             empty: empty.clone(),
+            reopen_hint,
             restore_empty: restore_empty.clone(),
             hide_button: hide.clone(),
             clear_button: clear.clone(),
@@ -367,6 +379,8 @@ impl Ui {
             drag_generation: Cell::new(0),
             desktop_services: RefCell::new(None),
             drag_active: Cell::new(false),
+            #[cfg(not(target_os = "windows"))]
+            current_drag: glib::WeakRef::new(),
             #[cfg(target_os = "linux")]
             pending_x11_drop: RefCell::new(None),
             shelf_moved: Cell::new(settings_shelf_position.is_some()),
@@ -665,7 +679,6 @@ impl Ui {
     /// these very windows it can feed straight back into itself. Comparing
     /// the layout first makes all of that harmless.
     fn rebuild_edges(self: &Rc<Self>, app: &gtk::Application) {
-        self.update_hide_tooltip();
         let monitors = self.strip_monitors(app);
         let layout = self.edge_layout(&monitors);
         if self.edge_layout.borrow().as_ref() == Some(&layout) {
@@ -709,7 +722,9 @@ impl Ui {
             edge.set_visible(true);
             edges.push(edge);
         }
+        drop(edges);
         *self.edge_layout.borrow_mut() = Some(layout);
+        self.update_edge_hints();
     }
 
     /// The monitors that should carry a strip, watched for changes on the way.
@@ -853,8 +868,12 @@ impl Ui {
     }
 
     fn refresh(self: &Rc<Self>) {
+        self.refresh_at(None);
+    }
+
+    fn refresh_at(self: &Rc<Self>, position: Option<scroll::Position>) {
         self.rebuild_rows();
-        if self.shelf_shown.get() {
+        if self.shelf_shown.get() && !position.is_some_and(|pos| pos.restore(&self.list)) {
             self.focus_selection();
         }
     }
@@ -1105,17 +1124,6 @@ impl Ui {
         }
     }
 
-    fn selected_paths(&self) -> Vec<PathBuf> {
-        let selected = self.selected.borrow();
-        self.model
-            .borrow()
-            .items()
-            .iter()
-            .filter(|item| selected.contains(&item.id))
-            .map(|item| item.path.clone())
-            .collect()
-    }
-
     fn first_selected_index(&self) -> Option<usize> {
         self.list
             .selected_rows()
@@ -1133,16 +1141,6 @@ impl Ui {
 
     fn focused_row_index(&self) -> Option<usize> {
         usize::try_from(self.focused_row()?.index()).ok()
-    }
-
-    fn focused_path(&self) -> Option<PathBuf> {
-        self.focused_row_index().and_then(|index| {
-            self.model
-                .borrow()
-                .items()
-                .get(index)
-                .map(|item| item.path.clone())
-        })
     }
 
     fn focused_id(&self) -> Option<Uuid> {
@@ -1260,11 +1258,11 @@ impl Ui {
     }
 
     fn preview_selected(self: &Rc<Self>) {
-        let path = self
-            .focused_path()
-            .or_else(|| self.selected_paths().into_iter().next());
-        if let Some(path) = path {
-            self.preview_path(&path);
+        if let Some(index) = self
+            .focused_row_index()
+            .or_else(|| self.first_selected_index())
+        {
+            self.preview_item(index);
         }
     }
 
@@ -1327,17 +1325,24 @@ impl Ui {
         self.show(monitor);
         if !report.duplicate_ids.is_empty() {
             self.flash_duplicates(&report.duplicate_ids);
+            if report.added == 0 {
+                self.show_notice(tr("already_here"));
+            }
         }
     }
 
-    fn update_hide_tooltip(&self) {
+    fn update_edge_hints(&self) {
         let mut tip = tr("hide_shelf").to_owned();
-        if platform::uses_edge_strips() {
+        let available = !self.edges.borrow().is_empty();
+        self.reopen_hint.set_visible(available);
+        if available {
+            let (drag, reopen) = match self.settings.borrow().edge {
+                ScreenEdge::Left => ("drag_left", "reopen_left"),
+                ScreenEdge::Right => ("drag_right", "reopen_right"),
+            };
+            self.reopen_hint.set_text(tr(reopen));
             tip.push('\n');
-            tip.push_str(tr(match self.settings.borrow().edge {
-                ScreenEdge::Left => "drag_left",
-                ScreenEdge::Right => "drag_right",
-            }));
+            tip.push_str(tr(drag));
         }
         self.hide_button.set_tooltip_text(Some(&tip));
     }
@@ -1366,7 +1371,8 @@ impl Ui {
         self.empty.set_text(tr("drop_here"));
         self.empty
             .update_property(&[gtk::accessible::Property::Label(tr("empty_help"))]);
-        self.update_hide_tooltip();
+        self.hide_button.set_label(tr("hide"));
+        self.update_edge_hints();
         self.clipboard_button
             .set_tooltip_text(Some(tr("capture_clipboard")));
         self.preferences_button
@@ -2040,6 +2046,29 @@ fn next_pinned_index(items: &[ShelfItem], current: Option<usize>) -> Option<usiz
         .find(|&i| items[i].pinned)
 }
 
+// GTK grows the window to fit the toolbar, then keeps that size as the
+// default even when the text shrinks. Remember the user's width before
+// enlargement and let GTK apply any minimum still required by the controls.
+fn follow_text_scale(shelf: &gtk::ApplicationWindow) {
+    let settings = shelf.settings();
+    let dpi = Cell::new(settings.gtk_xft_dpi());
+    let width = Cell::new(None);
+    let weak = shelf.downgrade();
+    settings.connect_gtk_xft_dpi_notify(move |settings| {
+        let Some(shelf) = weak.upgrade() else { return };
+        let current = settings.gtk_xft_dpi();
+        let previous = dpi.replace(current);
+        if current > previous && width.get().is_none() {
+            width.set(Some(shelf.default_width()));
+        } else if current < previous {
+            let preferred = width.take().unwrap_or(SHELF_WIDTH);
+            if shelf.default_width() > preferred {
+                shelf.set_default_size(preferred, shelf.default_height());
+            }
+        }
+    });
+}
+
 fn install_keyboard(ui: &Rc<Ui>) {
     // GtkListBox only collapses a multi-selection when focus actually
     // moves. Home on the first row would leave Delete armed for every row.
@@ -2067,6 +2096,17 @@ fn install_keyboard(ui: &Rc<Ui>) {
             return glib::Propagation::Proceed;
         };
         match action {
+            // On XWayland Escape can arrive here before the compositor
+            // cancels the drag. Leave the shelf ready for another attempt.
+            KeyboardAction::Hide if ui_for_keys.drag_active.get() => {
+                #[cfg(not(target_os = "windows"))]
+                if let Some(drag) = ui_for_keys.current_drag.upgrade() {
+                    // Cancelling just GtkDragSource ends its callbacks but
+                    // leaves the X11 grab alive. GDK must also send Leave
+                    // so releasing the mouse cannot commit the drop.
+                    drag.emit_by_name::<()>("cancel", &[&gdk::DragCancelReason::UserCancelled]);
+                }
+            }
             KeyboardAction::Hide => ui_for_keys.hide(),
             KeyboardAction::Remove => ui_for_keys.remove_selected(),
             KeyboardAction::Restore => ui_for_keys.restore_last(),

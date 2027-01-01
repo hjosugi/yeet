@@ -2,24 +2,16 @@
 //! identity even if a later drop inserts a new row before this one.
 
 use super::drag_source::{drag_hint, offers_text};
-use super::preview::{excerpt_line, is_image, is_pdf, is_text};
+use super::preview::{is_image, is_pdf, is_text};
 use super::{Ui, add_drag_source, open_path, set_button_accessibility};
 use gtk::{gdk, prelude::*};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use uuid::Uuid;
 use yeet::i18n::tr;
-use yeet::model::ShelfItem;
-
-thread_local! {
-    static THUMBNAIL_CACHE: RefCell<HashMap<PathBuf, gdk::Texture>> = RefCell::new(HashMap::new());
-}
-
-pub(super) fn invalidate_thumbnail(path: &Path) {
-    THUMBNAIL_CACHE.with(|cache| cache.borrow_mut().remove(path));
-}
+use yeet::model::{ShelfItem, excerpt_line};
 
 // Distinguish Client/January/plan.txt and Office/January/plan.txt without
 // putting the whole absolute path on every row.
@@ -228,6 +220,7 @@ impl Ui {
         // Delete acts on the selection, whereas this button only affects its row.
         let remove = row_button("window-close-symbolic", tr("remove_one"), "");
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        actions.set_valign(gtk::Align::Center);
         actions.add_css_class("row-actions");
         actions.set_accessible_role(gtk::AccessibleRole::Group);
         actions.update_property(&[gtk::accessible::Property::Label(tr("item_actions"))]);
@@ -315,8 +308,7 @@ impl Ui {
                 if !ui.selected.borrow().contains(&id) {
                     ui.focus_row(index, false);
                 }
-                let path = ui.model.borrow().items()[index].path.clone();
-                ui.preview_path(&path);
+                ui.preview_item(index);
             });
         }
         {
@@ -329,10 +321,12 @@ impl Ui {
                     eprintln!("yeet: {error:#}");
                     return;
                 }
-                // Keep the pin under the pointer even when no row is
-                // selected or the selection starts above the viewport.
-                ui.rebuild_rows();
-                ui.focus_row_without_selection(index);
+                // Copy should act on this revision. Preserve a group only
+                // when the user pinned a member of the group.
+                if !ui.selected.borrow().contains(&id) {
+                    *ui.selected.borrow_mut() = HashSet::from([id]);
+                }
+                ui.refresh_at(super::scroll::Position::capture(&ui.list, index));
             });
         }
         {
@@ -426,46 +420,7 @@ fn attach_row_action_reveal(
 
 pub(super) fn item_icon(path: &Path) -> gtk::Widget {
     if is_image(path) {
-        // A picture requests its full natural size. Use a fixed icon slot
-        // so a wide thumbnail cannot crowd out the name or resize a row.
-        let picture = gtk::Image::from_icon_name("image-x-generic-symbolic");
-        picture.set_pixel_size(32);
-        let path = path.to_path_buf();
-        if let Some(texture) = THUMBNAIL_CACHE.with(|cache| cache.borrow().get(&path).cloned()) {
-            picture.set_paintable(Some(&texture));
-        } else {
-            let file = gio::File::for_path(&path);
-            let within_cap = file
-                .query_info(
-                    "standard::size",
-                    gio::FileQueryInfoFlags::NONE,
-                    gio::Cancellable::NONE,
-                )
-                .is_ok_and(|info| info.size() <= 20 * 1024 * 1024);
-            if within_cap {
-                let picture = picture.clone();
-                glib::spawn_future_local(async move {
-                    let Ok((bytes, _)) = file.load_bytes_future().await else {
-                        return;
-                    };
-                    if picture.root().is_none() {
-                        return;
-                    }
-                    let Ok(texture) = gdk::Texture::from_bytes(&bytes) else {
-                        return;
-                    };
-                    picture.set_paintable(Some(&texture));
-                    THUMBNAIL_CACHE.with(|cache| {
-                        let mut cache = cache.borrow_mut();
-                        if cache.len() >= 128 {
-                            cache.clear();
-                        }
-                        cache.insert(path, texture);
-                    });
-                });
-            }
-        }
-        return picture.upcast();
+        return super::thumbnail::icon(path).upcast();
     }
     let file = gio::File::for_path(path);
     let image = file

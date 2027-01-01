@@ -1,4 +1,4 @@
-.TH YEET 1 "January 2027" "Yeet 0.7.12" "User Commands"
+.TH YEET 1 "January 2027" "Yeet 0.7.13" "User Commands"
 .SH NAME
 yeet \- native drag-and-drop shelf for Wayland and Windows
 .SH SYNOPSIS
@@ -55,12 +55,16 @@ while Yeet is running. This does not undo file operations.
 .TP
 .B Ctrl+C
 Copy selected files or the contents of a single snippet.
+In a preview, copy only the displayed item or the selected text.
 .TP
 .B Space
-Preview the first selected item.
+Preview the focused item.
+.TP
+.B Left, Right
+Compare pictures in shelf order while previewing an image.
 .TP
 .B Escape
-Hide the shelf.
+Cancel a drag or close a preview. On the shelf, hide it.
 .SH WAYLAND
 On compositors supporting layer-shell, Yeet creates a drop target at the
 configured screen edge. GNOME uses the optional Yeet Shell extension or

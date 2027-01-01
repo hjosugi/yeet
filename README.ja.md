@@ -9,9 +9,12 @@ Yeet は Wayland と Windows で、ファイルやフォルダー、選択した
 ![2つのファイルを保持したYeetシェルフ](docs/screenshots/yeet-linux-dark.png)
 
 似た名前のファイルは、棚で選んで **スペースキー** を押すと中身を確認できます。
+画像は **←** と **→** で棚の順に見比べられます。
 プレビューで **Ctrl+C** を押すと、棚で複数選んでいても表示中の1件だけをコピーします。
-文章を選択中ならその部分だけをコピーします。**Esc** で棚の元の行に戻れます。
-**v0.7.12** からは Windows でも WebP 画像をプレビューできます。
+ファイルをテキストエディターに貼るとパスが入ります。Webから画像として取り込んだ場合は画像をコピーします。
+文章を選択中ならその部分だけをコピーします。**Esc** で表示中の項目の行に戻れます。
+Windows と Linux のどちらでも WebP 画像をプレビューできます。
+Nix 版と AppImage 版でも、追加の画像ローダーは不要です。
 
 GNOME Shell 拡張を使っていない場合も、棚から Firefox の
 入力欄に文章やリンクをドラッグできます。画像を受け取れない入力欄に落とした後も、
@@ -228,9 +231,9 @@ AppImageはGTK 4のruntimeを同梱しているため、他に何もインスト
 どのディストリビューションでも動きます。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.12-linux-x86_64.AppImage
-chmod +x yeet-0.7.12-linux-x86_64.AppImage
-./yeet-0.7.12-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.13-linux-x86_64.AppImage
+chmod +x yeet-0.7.13-linux-x86_64.AppImage
+./yeet-0.7.13-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup（インストール・更新・削除）
@@ -239,9 +242,9 @@ chmod +x yeet-0.7.12-linux-x86_64.AppImage
 インストールして、書き込んだファイルを記録します。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.12-linux-x86_64
-chmod +x yeetup-0.7.12-linux-x86_64
-./yeetup-0.7.12-linux-x86_64 install      # sudo不要、~/.local へ
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.13-linux-x86_64
+chmod +x yeetup-0.7.13-linux-x86_64
+./yeetup-0.7.13-linux-x86_64 install      # sudo不要、~/.local へ
 ```
 
 以降は`yeetup update`で最新リリースへ更新、`yeetup status`で状態確認、
@@ -256,7 +259,7 @@ global shortcutは動作しません。
 現在のリリースアーカイブをダウンロードし、`/usr/local` へインストールします。
 
 ```sh
-version=0.7.12
+version=0.7.13
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

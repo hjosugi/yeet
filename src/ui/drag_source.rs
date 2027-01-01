@@ -80,7 +80,7 @@ fn drag_content(items: &[&ShelfItem]) -> gdk::ContentProvider {
             }
             providers.push(gdk::ContentProvider::for_value(&text.to_value()));
         } else if payload.mime_type.starts_with("image/")
-            && let Ok(texture) = gdk::Texture::from_bytes(&bytes)
+            && let Ok(texture) = super::image::decode(&bytes)
         {
             providers.push(gdk::ContentProvider::for_value(&texture.to_value()));
         }
@@ -285,6 +285,7 @@ pub(super) fn add_drag_source(
         let active = active.clone();
         let ui = ui.clone();
         source.connect_drag_begin(move |_source, drag| {
+            ui.current_drag.set(Some(drag));
             ui.drag_active.set(true);
             #[cfg(target_os = "linux")]
             if crate::platform::shelf_backend() == crate::platform::ShelfBackend::X11 {
@@ -300,6 +301,7 @@ pub(super) fn add_drag_source(
     {
         let ui = ui.clone();
         source.connect_drag_end(move |_, drag, delete_data| {
+            ui.current_drag.set(None);
             ui.drag_active.set(false);
             #[cfg(target_os = "linux")]
             ui.pending_x11_drop.take();
@@ -489,7 +491,7 @@ fn copy_snippets(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> bool {
         return true;
     }
     if payload.mime_type.starts_with("image/")
-        && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(payload.bytes))
+        && let Ok(texture) = super::image::decode(&glib::Bytes::from_owned(payload.bytes))
     {
         clipboard.set_texture(&texture);
         return true;

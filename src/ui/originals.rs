@@ -1,6 +1,6 @@
 //! Follow shelf references, never copies. One directory monitor covers all
 //! its children. Coalesce editor saves and bulk moves before changing rows.
-use super::{Ui, preview::is_image, removal::RemovalState, rows::invalidate_thumbnail};
+use super::{Ui, preview::is_image, removal::RemovalState, thumbnail};
 use gio::{FileMonitorEvent as Event, prelude::*};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ impl Originals {
         self.files.retain(|p, _| {
             let keep = paths.contains(p.as_path());
             if !keep {
-                invalidate_thumbnail(p);
+                thumbnail::invalidate(p);
             }
             keep
         });
@@ -175,7 +175,7 @@ impl Originals {
             let Ok(exists) = path.try_exists() else {
                 continue;
             };
-            invalidate_thumbnail(&path);
+            thumbnail::invalidate(&path);
             // A rename followed immediately by another file taking the
             // old name must follow the original. A save by atomic rename
             // onto the watched path has no departure event of its own.
@@ -208,7 +208,7 @@ impl Originals {
                 && from != to
                 && let Some(original) = self.files.remove(from)
             {
-                invalidate_thumbnail(to);
+                thumbnail::invalidate(to);
                 moved.push((to.as_path(), original));
             }
         }

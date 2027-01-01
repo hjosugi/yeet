@@ -39,7 +39,7 @@ since v0.7.7 includes a separate zip for GNOME Shell 45–51. Install or replace
 it under your own account when you update Yeet.
 
 ```sh
-version=0.7.12
+version=0.7.13
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 archive="yeet-${version}-linux-gnome.shell-extension.zip"
 curl -fLO "$base/$archive"

@@ -5,7 +5,7 @@
 //! open: it remembers each original's file ID and looks once a second. The ID
 //! also answers where a renamed or moved file went.
 
-use super::{Ui, preview::is_image, removal::RemovalState, rows::invalidate_thumbnail};
+use super::{Ui, preview::is_image, removal::RemovalState, thumbnail};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
@@ -212,14 +212,14 @@ impl Original {
                 let before = self.seen.replace(now)?;
                 if before.same_file(&now) {
                     if before.modified != now.modified && is_image(path) {
-                        invalidate_thumbnail(path);
+                        thumbnail::invalidate(path);
                         *redraw = true;
                     }
                     return None;
                 }
                 // Another file has the name now: either an editor saved over
                 // it, or the original was renamed and the name reused.
-                invalidate_thumbnail(path);
+                thumbnail::invalidate(path);
                 let moved = before
                     .id
                     .and_then(|id| locate(id, path))
@@ -280,7 +280,7 @@ impl Originals {
         self.files.retain(|path, _| {
             let keep = paths.contains(path.as_path());
             if !keep {
-                invalidate_thumbnail(path);
+                thumbnail::invalidate(path);
             }
             keep
         });
@@ -309,7 +309,7 @@ impl Originals {
         for (path, original) in &mut self.files {
             let before = original.seen;
             if let Some(change) = original.look(path, &mut look.redraw) {
-                invalidate_thumbnail(path);
+                thumbnail::invalidate(path);
                 if let (Some(to), Some(seen)) = (&change, before)
                     && to != path
                 {

@@ -9,9 +9,13 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 ![Yeet shelf holding two files](docs/screenshots/yeet-linux-dark.png)
 
 To check which revision you have, select a file and press **Space**.
+Use **←** and **→** to compare pictures in shelf order.
 In the preview, **Ctrl+C** copies just that item, even if several rows
-are selected on the shelf. If you select text, it copies the selection.
-Press **Esc** to return to the row. **v0.7.12** adds WebP previews on Windows.
+are selected on the shelf. A file pastes as its path in a text editor.
+For a picture captured from the web, **Ctrl+C** copies the image.
+If you select text, it copies the selection.
+Press **Esc** to return to the displayed row. You can preview WebP on
+Windows and Linux, including the Nix and AppImage builds.
 
 On GNOME you can drag text and links back into Firefox
 even with the Shell extension off. If a text box refuses an image, you
@@ -276,9 +280,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.12-linux-x86_64.AppImage
-chmod +x yeet-0.7.12-linux-x86_64.AppImage
-./yeet-0.7.12-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.13-linux-x86_64.AppImage
+chmod +x yeet-0.7.13-linux-x86_64.AppImage
+./yeet-0.7.13-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -287,9 +291,9 @@ chmod +x yeet-0.7.12-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.12-linux-x86_64
-chmod +x yeetup-0.7.12-linux-x86_64
-./yeetup-0.7.12-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.13-linux-x86_64
+chmod +x yeetup-0.7.13-linux-x86_64
+./yeetup-0.7.13-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -304,7 +308,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.12
+version=0.7.13
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

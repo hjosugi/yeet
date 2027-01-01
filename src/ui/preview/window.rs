@@ -1,0 +1,268 @@
+//! Keep image navigation, shelf focus and clipboard feedback together.
+
+use super::{image_page, is_image};
+use crate::ui::{
+    KeyboardAction, Ui, close_on_escape, drag_source, keyboard_action, rows,
+    set_button_accessibility, show_message,
+};
+use gtk::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use uuid::Uuid;
+use yeet::i18n::tr;
+use yeet::model::ShelfItem;
+
+fn has_selected_text(widget: gtk::Widget) -> bool {
+    widget
+        .downcast_ref::<gtk::TextView>()
+        .is_some_and(|view| view.buffer().has_selection())
+        || widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.selection_bounds().is_some())
+}
+
+// The preview owns its current revision. Never infer it from the shelf's
+// selection, which can change while the window is open.
+struct Preview {
+    ui: Weak<Ui>,
+    opened: RefCell<ShelfItem>,
+    content: gtk::Box,
+    status: gtk::Label,
+    reset: Cell<Option<glib::SourceId>>,
+    previous: gtk::Button,
+    next: gtk::Button,
+}
+
+impl Preview {
+    fn show_hint(&self) {
+        if let Some(timer) = self.reset.take() {
+            timer.remove();
+        }
+        let item = self.opened.borrow();
+        self.status.set_text(tr(if !item.managed {
+            "preview_path_hint"
+        } else if drag_source::offers_text(&item) {
+            "preview_text_hint"
+        } else {
+            "preview_image_hint"
+        }));
+    }
+
+    fn copy(self: &Rc<Self>, window: &gtk::Window) {
+        let opened = self.opened.borrow();
+        // Follow a rename by ID, even when several rows have the same name.
+        let current = self.ui.upgrade().and_then(|ui| {
+            ui.model
+                .borrow()
+                .items()
+                .iter()
+                .find(|item| item.id == opened.id)
+                .cloned()
+        });
+        let item = current.as_ref().unwrap_or(&opened);
+        if !item.is_available() {
+            show_message(window, tr("missing_file"), &item.display_name());
+        } else if !drag_source::copy_items(&[item], &window.clipboard()) {
+            show_message(window, tr("copy_failed"), &item.display_name());
+        } else {
+            self.show_hint();
+            self.status.set_text(tr(if item.managed {
+                "copied"
+            } else {
+                "path_copied"
+            }));
+            let weak = Rc::downgrade(self);
+            let timer =
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                    if let Some(preview) = weak.upgrade() {
+                        preview.reset.take();
+                        preview.show_hint();
+                    }
+                });
+            self.reset.set(Some(timer));
+        }
+    }
+
+    fn show_page(&self, page: gtk::Widget, items: &[ShelfItem]) {
+        if let Some(old) = self.content.first_child() {
+            self.content.remove(&old);
+        }
+        page.set_vexpand(true);
+        self.content.append(&page);
+        self.show_hint();
+        let opened = self.opened.borrow();
+        let (prev, next) = image_neighbours(items, opened.id);
+        for (button, target) in [(&self.previous, prev), (&self.next, next)] {
+            button.set_visible(prev.is_some() || next.is_some());
+            button.set_sensitive(target.is_some());
+        }
+    }
+
+    fn step(&self, window: &gtk::Window, forward: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let model = ui.model.borrow();
+        let items = model.items();
+        let (prev, next) = image_neighbours(items, self.opened.borrow().id);
+        let Some(index) = (if forward { next } else { prev }) else {
+            return;
+        };
+        let item = &items[index];
+        if !item.is_available() {
+            show_message(window, tr("missing_file"), &item.display_name());
+            return;
+        }
+        let title = rows::display_titles(items).swap_remove(index);
+        let page = image_page(item, &title);
+        window.set_title(Some(&title));
+        self.opened.replace(item.clone());
+        self.show_page(page, items);
+        let selected = ui.selected.borrow().contains(&item.id);
+        drop(model);
+        if selected {
+            ui.focus_row_without_selection(index);
+        } else {
+            ui.focus_row(index, false);
+        }
+    }
+}
+
+fn image_neighbours(items: &[ShelfItem], id: Uuid) -> (Option<usize>, Option<usize>) {
+    let Some(current) = items
+        .iter()
+        .position(|item| item.id == id && is_image(&item.path))
+    else {
+        return (None, None);
+    };
+    let is_picture = |&i: &usize| is_image(&items[i].path);
+    (
+        (0..current).rev().find(is_picture),
+        (current + 1..items.len()).find(is_picture),
+    )
+}
+
+pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page: gtk::Widget) {
+    // A revision number at the end of a long title matters at large
+    // text sizes. Keep the system title intact for the window switcher.
+    #[cfg(target_os = "linux")]
+    {
+        let bar = gtk::HeaderBar::new();
+        let title = gtk::Label::new(None);
+        title.add_css_class("title");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        title.set_single_line_mode(true);
+        window
+            .bind_property("title", &title, "label")
+            .sync_create()
+            .build();
+        window
+            .bind_property("title", &title, "tooltip-text")
+            .sync_create()
+            .build();
+        bar.set_title_widget(Some(&title));
+        window.set_titlebar(Some(&bar));
+    }
+    window.set_accessible_role(gtk::AccessibleRole::Dialog);
+    window.update_property(&[
+        gtk::accessible::Property::Label(tr("preview")),
+        gtk::accessible::Property::Description(tr("preview_help")),
+        gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
+    ]);
+    close_on_escape(window);
+    let preview = Rc::new(Preview {
+        ui: Rc::downgrade(ui),
+        opened: RefCell::new(opened),
+        content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+        status: gtk::Label::new(None),
+        reset: Cell::new(None),
+        previous: gtk::Button::from_icon_name("go-previous-symbolic"),
+        next: gtk::Button::from_icon_name("go-next-symbolic"),
+    });
+    let footer = preview.footer(window);
+    let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    layout.append(&preview.content);
+    layout.append(&footer);
+    preview.show_page(page, ui.model.borrow().items());
+    window.set_child(Some(&layout));
+
+    preview.connect_keys(window);
+    window.present();
+}
+
+impl Preview {
+    fn footer(self: &Rc<Self>, window: &gtk::Window) -> gtk::Box {
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        footer.set_margin_start(8);
+        footer.set_margin_end(8);
+        footer.set_margin_top(8);
+        footer.set_margin_bottom(8);
+        self.status.set_hexpand(true);
+        self.status.set_wrap(true);
+        self.status.set_justify(gtk::Justification::Center);
+        self.status.set_accessible_role(gtk::AccessibleRole::Status);
+        footer.append(&self.previous);
+        footer.append(&self.status);
+        footer.append(&self.next);
+        for (button, forward, label, key) in [
+            (&self.previous, false, tr("previous_image"), "Left"),
+            (&self.next, true, tr("next_image"), "Right"),
+        ] {
+            button.set_valign(gtk::Align::Center);
+            button.set_tooltip_text(Some(label));
+            set_button_accessibility(button, label, key);
+            let weak = Rc::downgrade(self);
+            let window = window.downgrade();
+            button.connect_clicked(move |_| {
+                if let (Some(preview), Some(window)) = (weak.upgrade(), window.upgrade()) {
+                    preview.step(&window, forward);
+                }
+            });
+        }
+        footer
+    }
+
+    fn connect_keys(self: &Rc<Self>, window: &gtk::Window) {
+        let preview = self.clone();
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |controller, key, _, modifiers| {
+            let Some(window) = controller.widget().and_downcast::<gtk::Window>() else {
+                return glib::Propagation::Proceed;
+            };
+            if gtk::prelude::GtkWindowExt::focus(&window).is_some_and(has_selected_text) {
+                return glib::Propagation::Proceed;
+            }
+            if keyboard_action(key, modifiers) == Some(KeyboardAction::Copy) {
+                preview.copy(&window);
+                return glib::Propagation::Stop;
+            }
+            if preview.next.get_visible()
+                && !modifiers.intersects(gtk::accelerator_get_default_mod_mask())
+            {
+                match key {
+                    gtk::gdk::Key::Left => preview.step(&window, false),
+                    gtk::gdk::Key::Right => preview.step(&window, true),
+                    _ => return glib::Propagation::Proceed,
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+    }
+}
+
+#[test]
+fn browse_only_pictures_and_follow_the_current_id_as_the_shelf_changes() {
+    let mut items = ["old.WEBP", "notes.txt", "photo.JPG", "manual.pdf", "新.png"]
+        .map(|path| serde_json::from_value::<ShelfItem>(serde_json::json!({"path": path})).unwrap())
+        .to_vec();
+    let current = items[2].id;
+    assert_eq!(image_neighbours(&items, current), (Some(0), Some(4)));
+    assert_eq!(image_neighbours(&items, items[1].id), (None, None));
+    assert_eq!(image_neighbours(&items, items[0].id), (None, Some(2)));
+    assert_eq!(image_neighbours(&items, items[4].id), (Some(2), None));
+    items.remove(0);
+    assert_eq!(image_neighbours(&items, current), (None, Some(3)));
+    items.remove(1);
+    assert_eq!(image_neighbours(&items, current), (None, None));
+}
