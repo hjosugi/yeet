@@ -1,3 +1,5 @@
+mod captures;
+
 use crate::atomic_file::write_atomic;
 use crate::uri::is_web_uri;
 use serde::{Deserialize, Serialize};
@@ -282,9 +284,14 @@ impl ShelfModel {
         let mut saved = Self::load_with_deduplication(path, deduplicate_items)?;
         let old_count = saved.items.len();
         saved.items.extend(self.items.iter().cloned());
-        let duplicates = deduplicate_items.then(|| deduplicate(&mut saved.items));
-        saved.items.rotate_left(old_count);
         ensure_unique_ids(&mut saved.items);
+        let duplicates = deduplicate_items.then(|| {
+            let mut duplicates = deduplicate(&mut saved.items);
+            let mut incoming: Vec<_> = saved.items[old_count..].iter().map(|row| row.id).collect();
+            captures::merge(&mut saved.items, &mut incoming, &mut duplicates);
+            duplicates
+        });
+        saved.items.rotate_left(old_count);
         saved.save()?;
 
         self.temporary = false;
@@ -587,6 +594,12 @@ impl ShelfModel {
             self.items.insert(position, item.clone());
             restored.push(item.id);
         }
+        let mut duplicates = RemovedItems(Vec::new());
+        if deduplicate && removed.items().any(|item| item.managed) {
+            captures::merge(&mut self.items, &mut restored, &mut duplicates);
+            let mut seen = HashSet::new();
+            restored.retain(|id| seen.insert(*id));
+        }
         if !restored.is_empty()
             && let Err(error) = self.save()
         {
@@ -594,6 +607,7 @@ impl ShelfModel {
             return Err(error);
         }
         removed.0 = pending;
+        self.discard(duplicates);
         Ok(restored)
     }
 

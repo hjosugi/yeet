@@ -115,6 +115,79 @@ fn picker(mut bits: u64) -> impl FnMut(usize) -> usize {
 }
 
 #[test]
+fn repeated_temporary_shelves_keep_the_right_captures_and_pins() {
+    let picture = include_bytes!("../assets/icons/yeet-16.png");
+    let url = "https://example.org/photo?album=weekend";
+    for seed in [714, 20270102, 7319] {
+        let mut pick = picker(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let mut saved = ShelfModel::empty(state.clone());
+        for step in 0..50 {
+            let case = format!("seed {seed}, step {step}");
+            let mut incoming = ShelfModel::temporary(state.clone());
+            for _ in 0..pick(12) {
+                let kind = pick(6);
+                match kind {
+                    0..=2 => incoming.add_text_report(&format!("Quote\n{kind}"), true),
+                    3 => incoming.add_remote_uri_report(url),
+                    _ => incoming.add_png(picture, (16, 16), (kind == 4).then(|| url.into()), true),
+                }
+                .unwrap();
+                if pick(2) == 0 {
+                    incoming
+                        .toggle_pinned(pick(incoming.items().len()))
+                        .unwrap();
+                }
+            }
+            let mut expected = saved.items().to_vec();
+            if pick(6) == 0 {
+                incoming.end_session();
+            } else {
+                for new in incoming.items().iter().rev() {
+                    let bytes = fs::read(&new.path).unwrap();
+                    if let Some(old) = expected.iter_mut().find(|row| {
+                        row.source_uri == new.source_uri
+                            && row.mime_type == new.mime_type
+                            && fs::read(&row.path).unwrap() == bytes
+                    }) {
+                        old.pinned |= new.pinned;
+                    } else {
+                        expected.insert(0, new.clone());
+                    }
+                }
+                if pick(4) == 0 {
+                    let blocker = state.with_extension("json.tmp");
+                    fs::create_dir(&blocker).unwrap();
+                    assert!(incoming.resume_saving(true).is_err(), "{case}");
+                    assert!(
+                        incoming.items().iter().all(|row| row.is_available()),
+                        "{case}"
+                    );
+                    fs::remove_dir(blocker).unwrap();
+                }
+                incoming.resume_saving(true).unwrap();
+                assert_eq!(incoming.items(), expected, "{case}");
+            }
+            saved = ShelfModel::load(state.clone()).unwrap();
+            assert_eq!(saved.items(), expected, "{case}");
+            if pick(3) == 0 {
+                saved.clear_unpinned().unwrap();
+            }
+            if !saved.items().is_empty() {
+                saved.toggle_pinned(pick(saved.items().len())).unwrap();
+            }
+        }
+        saved.clear_all().unwrap();
+        assert_eq!(
+            fs::read_dir(dir.path().join("snippets")).unwrap().count(),
+            0,
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
 fn original_files_and_shelf_order_survive_mixed_operations() {
     for seed in [64, 65, 66, 732] {
         let mut pick = picker(seed);
