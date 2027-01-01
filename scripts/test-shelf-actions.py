@@ -250,6 +250,9 @@ def check_preview_return(home, app, shelf):
     xdo("windowmove", preview, str(left), str(top), "sleep", "0.3", "key", "Right")
     opened_window(r"v2\.jpg$")
     close_preview(shelf)
+    # XWayland can send a timestamped motion at the same coordinates
+    # when the preview uncovers the row under the stationary pointer.
+    xdo("mousemove", "--window", shelf, "130", "80")
     time.sleep(1.2)
     assert visible() == base, "a stale tooltip covered the chosen revision"
     xdo("mousemove", "--window", shelf, "144", "81")

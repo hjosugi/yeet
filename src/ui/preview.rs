@@ -7,6 +7,7 @@ pub(super) use text::text_excerpt;
 
 use super::{Ui, open_path, show_message};
 use gtk::prelude::*;
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -21,15 +22,19 @@ impl Ui {
         }
     }
 
-    pub(super) fn connect_preview_return(self: &Rc<Self>) {
-        // The shelf can regain keyboard focus behind a transient window.
-        // Never leave one revision on screen while another gets Ctrl+C.
+    pub(super) fn track_shelf_focus(self: &Rc<Self>) {
+        // On the first drop XWayland can give a row :focus-within
+        // before the shelf has ever had keyboard focus.
         let weak = Rc::downgrade(self);
         self.shelf.connect_is_active_notify(move |shelf| {
-            if shelf.is_active()
-                && let Some(ui) = weak.upgrade()
-            {
-                ui.close_preview();
+            if shelf.is_active() {
+                shelf.add_css_class("keyboard-active");
+                // Never leave one revision on screen when another gets Ctrl+C.
+                if let Some(ui) = weak.upgrade() {
+                    ui.close_preview();
+                }
+            } else {
+                shelf.remove_css_class("keyboard-active");
             }
         });
         // Closing a preview can uncover a row the pointer was resting
@@ -37,9 +42,15 @@ impl Ui {
         let motion = gtk::EventControllerMotion::new();
         motion.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        motion.connect_motion(move |controller, _, _| {
-            // GTK also synthesises motion with no timestamp on unmap.
+        let position = Rc::new(Cell::new((0.0, 0.0)));
+        let entered = position.clone();
+        motion.connect_enter(move |_, x, y| entered.set((x, y)));
+        motion.connect_motion(move |controller, x, y| {
+            // GTK can synthesize motion on unmap. XWayland also reports
+            // a fresh timestamp at the entry point, even when the last
+            // actual movement took place in the preview.
             if controller.current_event_time() != gtk::gdk::CURRENT_TIME
+                && position.replace((x, y)) != (x, y)
                 && let Some(ui) = weak.upgrade()
             {
                 ui.suppress_row_hints.set(false);

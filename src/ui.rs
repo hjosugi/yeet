@@ -410,7 +410,7 @@ impl Ui {
         #[cfg(target_os = "linux")]
         drag_source::watch_x11_drops(&ui);
         ui.apply_language();
-        ui.connect_preview_return();
+        ui.track_shelf_focus();
         {
             let ui = ui.clone();
             hide.connect_clicked(move |_| ui.hide());
@@ -1638,8 +1638,21 @@ fn install_keyboard(ui: &Rc<Ui>) {
     ui.list.add_controller(navigation);
 
     let keys = gtk::EventControllerKey::new();
+    // The focused row is unmapped until the first frame of the slide.
+    // GTK stops propagation there, so catch early shortcuts on the way
+    // down. Once mapped, give buttons and menus first use of the keys.
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let mapped = keys.clone();
+    ui.list
+        .connect_map(move |_| mapped.set_propagation_phase(gtk::PropagationPhase::Bubble));
+    let unmapped = keys.clone();
+    ui.list
+        .connect_unmap(move |_| unmapped.set_propagation_phase(gtk::PropagationPhase::Capture));
     let ui_for_keys = ui.clone();
     keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if !ui_for_keys.shelf_shown.get() {
+            return glib::Propagation::Proceed;
+        }
         let Some(action) = keyboard_action(key, modifiers) else {
             return glib::Propagation::Proceed;
         };
@@ -1842,6 +1855,7 @@ fn install_css() {
          .context-action { padding: 6px 10px; color: @theme_fg_color; }\n\
          .preview-source selection { background: @theme_text_color; color: @theme_base_color; }\n\
          .boxed-list row:selected { background: mix(@theme_base_color, @theme_selected_bg_color, 0.24); color: @theme_text_color; box-shadow: inset 4px 0 @yeet_focus; }\n\
+         .yeet-shelf:not(.keyboard-active) .boxed-list row:selected { background: mix(@theme_base_color, @theme_text_color, 0.12); box-shadow: inset 2px 0 mix(@theme_base_color, @theme_text_color, 0.62); }\n\
          .boxed-list row:focus-visible, button:focus-visible, switch:focus-visible, spinbutton:focus-visible, dropdown:focus-visible, .preview-page:focus-visible, .shelf-grip:focus-visible { outline: 3px solid @yeet_focus; outline-offset: -3px; }\n\
          .row-action.pinned:focus-visible { outline-color: @theme_bg_color; }\n\
 ",

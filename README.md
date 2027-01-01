@@ -32,6 +32,8 @@ and drag it into the message. The whole note stays on the shelf.
 If a text box refuses an image, reopen the shelf and try another destination.
 
 Yeet keeps pictures dragged from Firefox on Wayland as PNG files.
+If Firefox includes a source link, its site appears below the filename.
+Pasting the same picture without that link creates a separate item.
 Drag a picture into a draft to attach it. To paste its source into the
 message, right-click the picture and choose **Copy source link** before
 dragging. Some mail apps read attachments only when saving or sending.
@@ -55,9 +57,10 @@ With duplicate prevention on, re-adding the same original before pressing
 **Ctrl+Z** restores its pin on the new row.
 
 With two or more items and at least one pin, **Next pin** takes you to the
-next pinned item. The number beside ✓ counts selected items. **Clear unpinned**
+next pinned item. **Selected** counts the highlighted rows. **Clear unpinned**
 shows how many items it will remove across the entire shelf.
-To remove just the selected rows, press **Delete**.
+If another app still has focus after a drop, click a row before pressing
+**Space** to preview it. **Delete** removes the selected rows from the shelf.
 
 Turning off **Restore shelf at launch** starts a temporary shelf next time.
 Yeet keeps your saved shelf intact. Turn the setting back on before

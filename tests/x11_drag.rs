@@ -110,7 +110,13 @@ impl Receiver {
 
         let (width, height) = (screen.width_in_pixels, screen.height_in_pixels);
         conn.map_window(target).unwrap();
-        conn.flush().unwrap();
+        conn.change_window_attributes(
+            screen.root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
         Self {
             conn,
             atoms,
@@ -118,6 +124,28 @@ impl Receiver {
             width,
             height,
         }
+    }
+
+    // Focus and press Escape as soon as X maps the shelf. Polling for
+    // the title with xdotool can skip the first frame of the reveal.
+    fn first_shelf(&self) -> Window {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            while let Some(event) = self.conn.poll_for_event().unwrap() {
+                if let Event::MapNotify(map) = event
+                    && self
+                        .conn
+                        .get_property(false, map.window, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 16)
+                        .unwrap()
+                        .reply()
+                        .is_ok_and(|name| name.value == b"Yeet")
+                {
+                    return map.window;
+                }
+            }
+            sleep(Duration::from_millis(1));
+        }
+        panic!("waiting for the first shelf");
     }
 
     fn send(&self, source: Window, message: Atom, data: [u32; 5]) {
@@ -385,8 +413,7 @@ fn retry_an_unacknowledged_drop() {
     let original = fs::read(&state).unwrap();
 
     let _app = Running(app(home).spawn().unwrap());
-    let id = xdo("search --onlyvisible --sync --name ^Yeet$");
-    let window: Window = id.trim().parse().unwrap();
+    let window = receiver.first_shelf();
 
     receiver.check_unused_reveal(window);
     assert_eq!(fs::read(&state).unwrap(), original);

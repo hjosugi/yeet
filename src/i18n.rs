@@ -232,7 +232,7 @@ messages! {
     "next_image" => ("Next image", "次の画像"),
     "preview_path_hint" => (
         "Ctrl+C copies this file. Text fields get its path.",
-        "Ctrl+C でこのファイルをコピー（文章にはパス）",
+        "Ctrl+C でファイルをコピー（本文にはパス）",
     ),
     "preview_image_hint" => ("Ctrl+C copies the image.", "Ctrl+C で画像をコピーできます。"),
     "preview_text_hint" => (

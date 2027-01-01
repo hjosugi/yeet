@@ -121,21 +121,45 @@ fn row_title(item: &ShelfItem, title: String) -> String {
     if let Some(caption) = item.link_title()
         && let Some(uri) = item.shortcut_uri()
     {
-        format!("{caption}\n{}", excerpt_line(uri, 96))
-    } else {
-        match title.rsplit_once('.') {
-            _ if item.mime_type.as_deref() == Some("image/png") && title.starts_with("image-") => {
-                // Let the dimensions stay together at large text scales.
-                title.replacen("image-", "image-\u{200b}", 1)
-            }
-            Some((stem, suffix))
-                if !item.managed && !stem.is_empty() && (1..=8).contains(&suffix.len()) =>
-            {
-                format!("{stem}\u{200b}.{suffix}")
-            }
-            _ => title,
-        }
+        return format!("{caption}\n{}", excerpt_line(uri, 96));
     }
+    // A pasted picture can look identical to a web clipping. Show the
+    // site on the latter while keeping the attachment's actual filename.
+    if item.managed
+        && let Some(source) = item.source_uri.as_deref()
+        && is_image(&item.path)
+        && let Ok(uri) = glib::Uri::parse(source, glib::UriFlags::NONE)
+        && let Some(host) = uri.host().filter(|host| !host.is_empty())
+    {
+        return format!("{title}\n{host}");
+    }
+    match title.rsplit_once('.') {
+        _ if item.mime_type.as_deref() == Some("image/png") && title.starts_with("image-") => {
+            // Let the dimensions stay together at large text scales.
+            title.replacen("image-", "image-\u{200b}", 1)
+        }
+        Some((stem, suffix))
+            if !item.managed && !stem.is_empty() && (1..=8).contains(&suffix.len()) =>
+        {
+            format!("{stem}\u{200b}.{suffix}")
+        }
+        _ => title,
+    }
+}
+
+#[test]
+fn only_the_web_picture_shows_its_site_below_the_attachment_name() {
+    let mut picture: ShelfItem = serde_json::from_value(serde_json::json!({
+        "path": "private/image-175x161.png", "managed": true, "mime_type": "image/png",
+        "source_uri": "https://gallery.example.org/results?item=123#figure"
+    }))
+    .unwrap();
+    let caption = |item: &ShelfItem| row_title(item, item.display_name());
+    assert_eq!(caption(&picture), "image-175x161.png\ngallery.example.org");
+    assert_eq!(picture.display_name(), "image-175x161.png");
+    assert_eq!(picture.shortcut_uri(), None);
+    picture.source_uri = None;
+    assert_eq!(caption(&picture), "image-\u{200b}175x161.png");
 }
 
 fn pin_action(item: &ShelfItem) -> &'static str {
@@ -223,7 +247,13 @@ impl RowCaption {
         for button in [&self.preview, &self.remove] {
             button.update_property(&[gtk::accessible::Property::Description(&title)]);
         }
-        self.rendered.replace(row_title(item, title.clone()));
+        // Give the filename and site, or a link caption and address, one
+        // line each. Pango applies the line limit to each paragraph.
+        let rendered = row_title(item, title.clone());
+        let has_detail = rendered.contains('\n');
+        self.label.set_wrap(!has_detail);
+        self.label.set_lines(if has_detail { 1 } else { 2 });
+        self.rendered.replace(rendered);
         self.check_availability();
         title
     }
@@ -296,13 +326,7 @@ impl Ui {
         // and left-aligned inside itself instead.
         name.set_halign(gtk::Align::Fill);
         name.set_xalign(0.0);
-        // Give a link's caption and address one line each. Both remain
-        // identifiable even when the caption alone would wrap to two lines.
-        let captioned = item.link_title().is_some();
-        name.set_wrap(!captioned);
         name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        // Pango applies this limit to each paragraph, not the whole label.
-        name.set_lines(if captioned { 1 } else { 2 });
         // Keep both ends of a file name. A shared prefix often hides
         // the only difference between two revisions. Avoid injecting
         // hyphens into file names when wrapping them onto a second line.
