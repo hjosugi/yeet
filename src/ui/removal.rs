@@ -242,14 +242,12 @@ impl Ui {
         let next = next_removal(&removals).map(|index| &removals[index]);
 
         if let Some(next) = next {
-            let label = format!(
-                "{}\n{}\n{}",
-                tr("restore_items"),
-                next.summary(),
-                tr("undo_session")
-            );
+            let summary = next.summary();
+            let label = format!("{}\n{summary}\n{}", tr("restore_items"), tr("undo_session"));
+            self.undo_button.set_tooltip_text(Some(&label));
+            // The central button already shows the shortcut and deadline.
+            self.restore_empty.set_tooltip_text(Some(&summary));
             for button in [&self.undo_button, &self.restore_empty] {
-                button.set_tooltip_text(Some(&label));
                 set_button_accessibility(button, &label, "Ctrl+Z");
             }
         }

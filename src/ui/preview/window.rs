@@ -12,13 +12,9 @@ use uuid::Uuid;
 use yeet::i18n::tr;
 use yeet::model::ShelfItem;
 
-fn has_selected_text(widget: &gtk::Widget) -> bool {
-    widget
-        .downcast_ref::<gtk::TextView>()
-        .is_some_and(|view| view.buffer().has_selection())
-        || widget
-            .downcast_ref::<gtk::Label>()
-            .is_some_and(|label| label.selection_bounds().is_some())
+enum Selection {
+    Passage(gtk::TextView),
+    Address(gtk::Label),
 }
 
 // The preview owns its current revision. Never infer it from the shelf's
@@ -34,6 +30,19 @@ struct Preview {
 }
 
 impl Preview {
+    fn selection(&self) -> Option<Selection> {
+        let focus = self.content.root()?.focus()?;
+        if let Some(view) = focus.downcast_ref::<gtk::TextView>() {
+            return view
+                .buffer()
+                .has_selection()
+                .then(|| Selection::Passage(view.clone()));
+        }
+        let address = focus.downcast::<gtk::Label>().ok()?;
+        address.selection_bounds()?;
+        Some(Selection::Address(address))
+    }
+
     fn cancel_reset(&self) {
         if let Some(timer) = self.reset.take() {
             timer.remove();
@@ -43,23 +52,18 @@ impl Preview {
     fn show_hint(&self) {
         self.cancel_reset();
         let item = self.opened.borrow();
-        let focus = self.content.root().and_then(|root| root.focus());
-        self.status.set_text(tr(
-            if focus
-                .as_ref()
-                .is_some_and(|widget| widget.is::<gtk::TextView>() && has_selected_text(widget))
-            {
-                "preview_selection_hint"
-            } else if !item.managed {
-                "preview_path_hint"
-            } else if drag_source::offers_text(&item) {
-                "preview_text_hint"
-            } else if item.source_uri.is_some() {
-                "preview_source_hint"
-            } else {
-                "preview_image_hint"
-            },
-        ));
+        let key = if matches!(self.selection(), Some(Selection::Passage(_))) {
+            "preview_selection_hint"
+        } else if !item.managed {
+            "preview_path_hint"
+        } else if drag_source::offers_text(&item) {
+            "preview_text_hint"
+        } else if item.source_uri.is_some() {
+            "preview_source_hint"
+        } else {
+            "preview_image_hint"
+        };
+        self.status.set_text(tr(key));
     }
 
     fn copied(self: &Rc<Self>, message: &str) {
@@ -76,6 +80,14 @@ impl Preview {
     }
 
     fn copy(self: &Rc<Self>, window: &gtk::Window) {
+        if let Some(selection) = self.selection() {
+            match selection {
+                Selection::Passage(view) => view.emit_copy_clipboard(),
+                Selection::Address(label) => label.emit_copy_clipboard(),
+            }
+            self.copied(tr("selection_copied"));
+            return;
+        }
         let opened = self.opened.borrow();
         // Follow a rename by ID, even when several rows have the same name.
         let current = self.ui.upgrade().and_then(|ui| {
@@ -266,27 +278,13 @@ impl Preview {
             let Some(window) = controller.widget().and_downcast::<gtk::Window>() else {
                 return glib::Propagation::Proceed;
             };
-            let copy = keyboard_action(key, modifiers) == Some(KeyboardAction::Copy);
-            if let Some(selected) =
-                gtk::prelude::GtkWindowExt::focus(&window).filter(has_selected_text)
-            {
-                if copy {
-                    if let Some(view) = selected.downcast_ref::<gtk::TextView>() {
-                        view.emit_copy_clipboard();
-                    } else if let Some(label) = selected.downcast_ref::<gtk::Label>() {
-                        label.emit_copy_clipboard();
-                    }
-                    preview.copied(tr("selection_copied"));
-                    return glib::Propagation::Stop;
-                }
-                return glib::Propagation::Proceed;
-            }
-            if copy {
+            if keyboard_action(key, modifiers) == Some(KeyboardAction::Copy) {
                 preview.copy(&window);
                 return glib::Propagation::Stop;
             }
             if preview.next.get_visible()
                 && !modifiers.intersects(gtk::accelerator_get_default_mod_mask())
+                && preview.selection().is_none()
             {
                 match key {
                     gtk::gdk::Key::Left => preview.step(&window, false),

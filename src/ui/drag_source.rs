@@ -391,6 +391,8 @@ pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Strin
     let mut lines = Vec::new();
     if text && files {
         lines.push(tr("drag_as_files"));
+    } else if text {
+        lines.push(tr("copy_to_body"));
     } else if paths_only && files {
         lines.push(tr("copy_path_hint"));
     }

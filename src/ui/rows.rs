@@ -176,50 +176,28 @@ impl Ui {
         } else {
             item.path.display().to_string()
         };
-        let weak = Rc::downgrade(self);
         let id = item.id;
         let detail = tooltip.clone();
         let path = item.path.clone();
-        row_tooltip(&name, move |tooltip| {
-            let Some(ui) = weak.upgrade() else {
-                return false;
-            };
-            if ui.suppress_row_hints.get() {
-                return false;
-            }
+        self.row_tooltip(&name, move |_| {
             if !path.exists() {
-                tooltip.set_text(Some(&format!("{detail}\n{}", tr("missing_file"))));
-                return true;
+                return format!("{detail}\n{}", tr("missing_file"));
             }
-            let text = if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
-                excerpt
-            } else {
-                detail.clone()
-            };
-            tooltip.set_text(Some(&text));
-            true
-        });
-        // Keep the full name readable over neighbouring revisions. The
-        // icon and the stack handle explain the current drag operation.
-        let weak = Rc::downgrade(self);
-        row_tooltip(&icon, move |tooltip| {
-            let Some(ui) = weak.upgrade() else {
-                return false;
-            };
-            if ui.suppress_row_hints.get() {
-                return false;
+            if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
+                return excerpt;
             }
-            let hint = {
-                let selected = ui.selected.borrow();
-                let include_selection = selected.contains(&id);
-                drag_hint(ui.model.borrow().items().iter().filter(|other| {
-                    other.id == id || (include_selection && selected.contains(&other.id))
-                }))
-            };
-            tooltip.set_text(Some(&hint));
-            true
+            detail.clone()
         });
-        let pin = row_button(
+        // Keep each path readable over neighbouring revisions. The icon
+        // and stack handle explain the current drag operation.
+        self.row_tooltip(&icon, move |ui| {
+            let selected = ui.selected.borrow();
+            let include_selection = selected.contains(&id);
+            drag_hint(ui.model.borrow().items().iter().filter(|other| {
+                other.id == id || (include_selection && selected.contains(&other.id))
+            }))
+        });
+        let pin = self.row_button(
             "view-pin-symbolic",
             pin_hint(item, self.model.borrow().is_temporary()),
             "",
@@ -229,12 +207,12 @@ impl Ui {
         }
         let can_preview = is_text(&item.path) || is_pdf(&item.path) || is_image(&item.path);
         let preview = if can_preview {
-            row_button("view-reveal-symbolic", tr("preview_item"), "Space Enter")
+            self.row_button("view-reveal-symbolic", tr("preview_item"), "Space Enter")
         } else {
-            row_button("document-open-symbolic", tr("open"), "Space Enter")
+            self.row_button("document-open-symbolic", tr("open"), "Space Enter")
         };
         // Delete acts on the selection, whereas this button only affects its row.
-        let remove = row_button("window-close-symbolic", tr("remove_one"), "");
+        let remove = self.row_button("window-close-symbolic", tr("remove_one"), "");
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         actions.set_valign(gtk::Align::Center);
         actions.add_css_class("row-actions");
@@ -353,31 +331,46 @@ impl Ui {
         add_drag_source(&content, self, Some(item.id));
         row
     }
-}
 
-// GTK can still query the row under the pointer after its menu opens.
-// The resulting tooltip would cover the first actions in the menu.
-fn row_tooltip(widget: &impl IsA<gtk::Widget>, show: impl Fn(&gtk::Tooltip) -> bool + 'static) {
-    widget.set_has_tooltip(true);
-    widget.connect_query_tooltip(move |widget, _, _, _, tooltip| {
-        let in_menu = widget
-            .root()
-            .and_then(|root| root.focus())
-            .is_some_and(|focus| focus.ancestor(gtk::Popover::static_type()).is_some());
-        !in_menu && show(tooltip)
-    });
-}
+    fn row_tooltip(
+        self: &Rc<Self>,
+        widget: &impl IsA<gtk::Widget>,
+        text: impl Fn(&Ui) -> String + 'static,
+    ) {
+        let weak = Rc::downgrade(self);
+        widget.set_has_tooltip(true);
+        widget.connect_query_tooltip(move |widget, _, _, keyboard, tooltip| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            // GTK can query a row under a menu or just uncovered by a
+            // preview. Don't obscure the next action or the chosen row.
+            let in_menu = widget
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.ancestor(gtk::Popover::static_type()).is_some());
+            if in_menu || (!keyboard && ui.suppress_row_hints.get()) {
+                return false;
+            }
+            tooltip.set_text(Some(&text(&ui)));
+            true
+        });
+    }
 
-fn row_button(icon: &str, label: impl AsRef<str> + 'static, shortcut: &str) -> gtk::Button {
-    let button = gtk::Button::from_icon_name(icon);
-    button.add_css_class("flat");
-    button.add_css_class("row-action");
-    set_button_accessibility(&button, label.as_ref(), shortcut);
-    row_tooltip(&button, move |tooltip| {
-        tooltip.set_text(Some(label.as_ref()));
-        true
-    });
-    button
+    fn row_button(
+        self: &Rc<Self>,
+        icon: &str,
+        label: impl Into<String>,
+        shortcut: &str,
+    ) -> gtk::Button {
+        let button = gtk::Button::from_icon_name(icon);
+        button.add_css_class("flat");
+        button.add_css_class("row-action");
+        let label = label.into();
+        set_button_accessibility(&button, &label, shortcut);
+        self.row_tooltip(&button, move |_| label.clone());
+        button
+    }
 }
 
 fn attach_row_action_reveal(
