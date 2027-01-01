@@ -225,7 +225,7 @@ messages! {
         "The image may be damaged or in an unsupported format.",
         "画像が壊れているか、対応していない形式です。",
     ),
-    "preview_truncated" => ("Partial text preview", "文章のプレビュー（一部のみ）"),
+    "preview_truncated" => ("Partial preview", "一部のみ表示"),
     "settings_title" => ("Yeet Settings", "Yeet 設定"),
     "system" => ("System", "システム"),
     "light" => ("Light", "ライト"),
