@@ -120,6 +120,10 @@ mod tests {
     const PNG: &[u8] = include_bytes!("../../../assets/icons/yeet-16.png");
 
     fn receive(offers: &[(&str, &[u8])]) -> (Option<BrowserItem>, Vec<String>) {
+        // Match attach_drop_target: register the texture type before any worker
+        // decodes pixels. First-use PNG and JPEG initialization can deadlock
+        // when these headless tests run in parallel without a GTK window.
+        gdk::Texture::static_type();
         let types: Vec<_> = offers.iter().map(|&(mime, _)| mime).collect();
         let formats = gdk::ContentFormats::new(&types);
         let mut reads = Vec::new();
