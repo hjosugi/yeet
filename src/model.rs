@@ -836,6 +836,61 @@ impl ShelfModel {
         Ok(folder)
     }
 
+    /// Stage one drop and publish it in a single shelf write. The add
+    /// methods below only prepend rows. On failure the old rows, pins and
+    /// transfer lifetimes must survive, including on a temporary shelf.
+    fn add_together(
+        &mut self,
+        add: impl FnOnce(&mut Self) -> io::Result<AddReport>,
+    ) -> io::Result<AddReport> {
+        let before = self.items.len();
+        let temporary = std::mem::replace(&mut self.temporary, true);
+        let result = add(self);
+        self.temporary = temporary;
+        let added = self.items.len() - before;
+        if added == 0 {
+            return result;
+        }
+        let result = result.and_then(|report| self.save().map(|()| report));
+        if result.is_err() {
+            let paths: Vec<_> = self
+                .items
+                .drain(..added)
+                .filter(|item| item.managed)
+                .map(|item| item.path)
+                .collect();
+            for path in paths {
+                self.discard_path(&path);
+            }
+        }
+        result
+    }
+
+    pub fn add_uri_list(
+        &mut self,
+        paths: Vec<PathBuf>,
+        links: Vec<String>,
+        deduplicate: bool,
+    ) -> io::Result<AddReport> {
+        self.add_together(|shelf| {
+            let mut report = shelf.add_paths_report_with_deduplication(paths, deduplicate)?;
+            for uri in links {
+                report.merge(shelf.add_remote_uri_report_with_deduplication(&uri, deduplicate)?);
+            }
+            Ok(report)
+        })
+    }
+
+    pub fn add_managed_copies(&mut self, staged: &[PathBuf]) -> io::Result<AddReport> {
+        self.add_together(|shelf| {
+            let mut report = AddReport::default();
+            for path in staged {
+                report.merge(shelf.add_managed_copy(path)?);
+            }
+            Ok(report)
+        })
+    }
+
     /// Take ownership of a file or folder that another application handed over
     /// as bytes. It keeps its name, in a folder of its own, so that a later
     /// drag delivers the same name.
@@ -843,13 +898,18 @@ impl ShelfModel {
         let Some(name) = staged.file_name() else {
             return Ok(AddReport::default());
         };
-        let path = self.managed_folder()?.join(name);
-        if fs::rename(staged, &path).is_err() {
-            // The temporary directory may be on another volume.
-            copy_tree(staged, &path)?;
-        }
+        let folder = self.managed_folder()?;
+        let path = folder.join(name);
         let name = name.to_string_lossy().into_owned();
-        self.record_snippet(path, name, None, None)
+        // The temporary directory may be on another volume.
+        let result = fs::rename(staged, &path)
+            .or_else(|_| copy_tree(staged, &path))
+            .and_then(|()| self.record_snippet(path.clone(), name, None, None));
+        if result.is_err() {
+            let _ = self.delete_managed(&path);
+            let _ = fs::remove_dir(folder);
+        }
+        result
     }
 
     /// Remove a file Yeet owns, and the folder made to keep its name.
@@ -1394,6 +1454,62 @@ mod tests {
         fs::write(&sibling, b"keep").unwrap();
         model.clear_all().unwrap();
         assert_eq!(fs::read(sibling).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn failed_multi_drop_preserves_existing_notes_and_discards_only_new_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("shelf.json");
+        let mut shelf = ShelfModel::empty(state.clone());
+        shelf.add_text("keep").unwrap();
+        let note = shelf.items()[0].clone();
+        let before = fs::read(&state).unwrap();
+        let snippets = temp.path().join("snippets");
+        let original = temp.path().join("original.txt");
+        fs::write(&original, "original").unwrap();
+        let blocker = temp.path().join("shelf.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        let links = vec![
+            "https://example.org/1".into(),
+            "https://example.org/2".into(),
+        ];
+        assert!(
+            shelf
+                .add_uri_list(vec![original.clone()], links, true)
+                .is_err()
+        );
+        assert_eq!(shelf.items(), std::slice::from_ref(&note));
+        assert_eq!(fs::read(&state).unwrap(), before);
+        assert_eq!(fs::read_dir(&snippets).unwrap().count(), 1);
+        fs::remove_dir(blocker).unwrap();
+        let staged = [temp.path().join("draft"), temp.path().join("missing")];
+        fs::write(&staged[0], "copy").unwrap();
+        assert!(shelf.add_managed_copies(&staged).is_err());
+        assert_eq!(shelf.items(), std::slice::from_ref(&note));
+        assert_eq!(fs::read(&state).unwrap(), before);
+        assert_eq!(fs::read_dir(&snippets).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&note.path).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(original).unwrap(), "original");
+        for path in &staged {
+            fs::write(path, "new copy").unwrap();
+        }
+        assert_eq!(shelf.add_managed_copies(&staged).unwrap().added, 2);
+        assert_eq!(shelf.items(), ShelfModel::load(state).unwrap().items());
+    }
+
+    #[test]
+    fn temporary_multi_drop_stays_temporary() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("shelf.json");
+        let mut shelf = ShelfModel::temporary(state.clone());
+        let link = String::from("https://example.org/");
+        let added = shelf
+            .add_uri_list(vec![], vec![link.clone(), link], true)
+            .unwrap();
+        assert_eq!(added.added, 1);
+        assert_eq!(added.duplicate_ids, added.added_ids);
+        assert!(shelf.is_temporary());
+        assert!(!state.exists());
     }
 
     #[test]
