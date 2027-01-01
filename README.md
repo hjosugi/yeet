@@ -10,6 +10,8 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 
 To check which revision you have, select a file and press **Space**.
 Use **←** and **→** to compare pictures in shelf order.
+If two files share a name, their folders distinguish them. The other
+row keeps its folder label after you send one, until you remove it or quit.
 In the preview, **Ctrl+C** copies just that item, even if several rows
 are selected on the shelf. Paste into a folder to copy the file, or into
 a text editor to insert its path.
@@ -63,6 +65,8 @@ With duplicate prevention on, re-adding the same original before pressing
 With two or more items and at least one pin, **Next pin** takes you to the
 next pinned item. **Selected** counts the highlighted rows. **Clear unpinned**
 shows how many items it will remove across the entire shelf.
+**Tab** moves through row controls while keeping your selection.
+Press **Ctrl+Tab** to leave the list without visiting every row.
 If another app still has focus after a drop, click a row before pressing
 **Space** to preview it. **Delete** removes the selected rows from the shelf.
 

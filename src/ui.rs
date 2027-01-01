@@ -68,6 +68,7 @@ pub struct Ui {
     preview_window: glib::WeakRef<gtk::Window>,
     suppress_row_hints: Cell<bool>,
     list: gtk::ListBox,
+    titles: RefCell<rows::RowTitles>,
     count: count::ShelfCount,
     footer: gtk::Box,
     move_handle: gtk::WindowHandle,
@@ -389,6 +390,7 @@ impl Ui {
             preview_window: glib::WeakRef::new(),
             suppress_row_hints: Cell::new(false),
             list,
+            titles: RefCell::default(),
             count,
             footer,
             move_handle,
@@ -964,7 +966,9 @@ impl Ui {
         let items = model.items();
         self.originals.borrow_mut().sync(self, items);
         self.update_shelf_actions(items);
-        for (index, (item, title)) in items.iter().zip(rows::display_titles(items)).enumerate() {
+        self.titles.borrow_mut().update(items);
+        for (index, item) in items.iter().enumerate() {
+            let title = self.titles.borrow().title(item);
             let row = self.item_row(item, title, index, items.len());
             self.list.append(&row);
             if selected_snapshot.contains(&item.id) {

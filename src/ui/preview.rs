@@ -32,7 +32,7 @@ impl Ui {
             self.report_missing(path);
             return;
         }
-        let title = super::rows::preview_title(model.items(), index);
+        let title = self.titles.borrow().preview(&item);
         drop(model);
         let window = gtk::Window::builder()
             .title(&title)

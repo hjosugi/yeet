@@ -1,7 +1,7 @@
 //! Keep image navigation, shelf focus and clipboard feedback together.
 
 use super::{image_page, is_image};
-use crate::ui::{Ui, drag_source, keyboard, rows, set_button_accessibility, show_message};
+use crate::ui::{Ui, drag_source, keyboard, set_button_accessibility, show_message};
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -207,7 +207,7 @@ impl Preview {
             show_message(window, tr("missing_file"), &item.display_name());
             return;
         }
-        let title = rows::preview_title(items, index);
+        let title = ui.titles.borrow().preview(item);
         let page = image_page(window, item, &title);
         self.opened.replace(item.clone());
         self.show_page(page, items);

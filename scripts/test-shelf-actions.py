@@ -305,15 +305,20 @@ def check_repeat_remove(home):
         before = rows()
         assert rect["WIDTH"] > 400, "large-text fixture did not expand the shelf"
         assert len(before) == len(files)
-        # Tab changes focus, not which revisions will go to the recipient.
+        # The fourth Tab leaves the row buttons and focuses a different
+        # revision. Check both the selection there and its anchor on return.
         expected = [Path(row["path"]).as_uri().encode() for row in before[:3]]
         for steps in [1, 3, 4, 7]:
             forward = ["Tab"] * steps
             back = ["shift+Tab"] * steps
-            xdo("key", "Home", "shift+Down", *forward, *back, "ctrl+c", "sleep", "0.3")
-            assert clipboard("text/uri-list").splitlines() == expected[:2], "Tab lost a row"
+            xdo("key", "Home", "shift+Down", *forward, "ctrl+c", "sleep", "0.3")
+            assert clipboard("text/uri-list").splitlines() == expected[:2], f"Tab {steps} lost a row"
+            xdo("key", *back, "ctrl+c", "sleep", "0.3")
+            assert clipboard("text/uri-list").splitlines() == expected[:2], "Shift+Tab lost a row"
             xdo("key", "shift+Down", "ctrl+c", "sleep", "0.3")
             assert clipboard("text/uri-list").splitlines() == expected, "Tab lost the range anchor"
+        xdo("key", "Home", "shift+Down", "ctrl+Tab", "ctrl+c", "sleep", "0.3")
+        assert clipboard("text/uri-list").splitlines() == expected[:2], "Ctrl+Tab lost a row"
         xdo("key", "Home", "ctrl+a", "sleep", "0.3")
         x = rect["X"] + rect["WIDTH"] - 35
         y = rect["Y"] + 87

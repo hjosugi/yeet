@@ -13,47 +13,76 @@ use uuid::Uuid;
 use yeet::i18n::tr;
 use yeet::model::{ShelfItem, excerpt_line};
 
-// Distinguish Client/January/plan.txt and Office/January/plan.txt without
-// putting the whole absolute path on every row.
-pub(super) fn display_titles(items: &[ShelfItem]) -> Vec<String> {
-    let mut titles: Vec<_> = items.iter().map(ShelfItem::display_name).collect();
-    let mut groups = HashMap::<_, Vec<_>>::new();
-    for (index, item) in items.iter().enumerate() {
-        if !item.managed
-            && let Some(parent) = item.path.parent()
-        {
-            groups
-                .entry(item.path.file_name())
-                .or_default()
-                .push((index, parent));
+// Remember how many folder components a row needed, not their names.
+// A sibling may have just left the shelf, or this file may have moved.
+// Keep this information only while the row is present.
+#[derive(Default)]
+pub(super) struct RowTitles {
+    depths: HashMap<Uuid, usize>,
+}
+
+impl RowTitles {
+    pub(super) fn update(&mut self, items: &[ShelfItem]) {
+        let mut groups = HashMap::<_, Vec<_>>::new();
+        let previous = std::mem::take(&mut self.depths);
+        for item in items {
+            if !item.managed
+                && let Some(parent) = item.path.parent()
+            {
+                groups
+                    .entry(item.path.file_name())
+                    .or_default()
+                    .push((item.id, parent));
+            }
         }
-    }
-    for group in groups.values().filter(|g| g.len() > 1) {
-        let distinct = group
-            .iter()
-            .map(|(_, parent)| *parent)
-            .collect::<HashSet<_>>()
-            .len();
-        for depth in 1.. {
-            let labels: Vec<_> = group
-                .iter()
-                .map(|&(_, parent)| {
-                    parent
-                        .ancestors()
-                        .nth(depth)
-                        .and_then(|base| parent.strip_prefix(base).ok())
-                        .unwrap_or(parent)
-                })
-                .collect();
-            if labels.iter().collect::<HashSet<_>>().len() == distinct {
-                for (&(index, _), label) in group.iter().zip(labels) {
-                    titles[index] = format!("{} · {}", label.display(), titles[index]);
+        for group in groups.values() {
+            if let [(id, _)] = group.as_slice() {
+                if let Some(&depth) = previous.get(id) {
+                    self.depths.insert(*id, depth);
                 }
-                break;
+                continue;
+            }
+            // Distinguish Client/January/plan.txt and Office/January/plan.txt
+            // without putting an absolute path on every row.
+            let distinct = group
+                .iter()
+                .map(|(_, parent)| *parent)
+                .collect::<HashSet<_>>()
+                .len();
+            for depth in 1.. {
+                let labels: HashSet<_> = group
+                    .iter()
+                    .map(|(_, parent)| suffix(parent, depth))
+                    .collect();
+                if labels.len() == distinct {
+                    self.depths.extend(group.iter().map(|&(id, _)| (id, depth)));
+                    break;
+                }
             }
         }
     }
-    titles
+
+    pub(super) fn title(&self, item: &ShelfItem) -> String {
+        let title = item.display_name();
+        if let Some(&depth) = self.depths.get(&item.id)
+            && let Some(parent) = item.path.parent()
+        {
+            return format!("{} · {title}", suffix(parent, depth).display());
+        }
+        title
+    }
+
+    pub(super) fn preview(&self, item: &ShelfItem) -> String {
+        qualified_title(item, &self.title(item))
+    }
+}
+
+fn suffix(parent: &Path, depth: usize) -> &Path {
+    parent
+        .ancestors()
+        .nth(depth)
+        .and_then(|base| parent.strip_prefix(base).ok())
+        .unwrap_or(parent)
 }
 
 #[test]
@@ -66,8 +95,13 @@ fn same_names_use_just_enough_of_the_parent_path() {
     ]
     .map(|path| serde_json::from_value(serde_json::json!({"path": path})).unwrap())
     .into();
+    let mut titles = RowTitles::default();
+    titles.update(&items);
     assert_eq!(
-        display_titles(&items),
+        items
+            .iter()
+            .map(|item| titles.title(item))
+            .collect::<Vec<_>>(),
         [
             "Client/January · plan.txt",
             "Office/January · plan.txt",
@@ -75,6 +109,27 @@ fn same_names_use_just_enough_of_the_parent_path() {
             "readme",
         ]
     );
+}
+
+#[test]
+fn a_remaining_revision_keeps_its_folder_until_it_leaves_the_shelf() {
+    let mut items: Vec<ShelfItem> = serde_json::from_value(serde_json::json!([
+        {"path": "work/確定/January/Workshop.png"},
+        {"path": "work/予告/January/Workshop.png"}
+    ]))
+    .unwrap();
+    let mut titles = RowTitles::default();
+    titles.update(&items);
+    items.remove(0);
+    titles.update(&items);
+    assert_eq!(titles.title(&items[0]), "予告/January · Workshop.png");
+    assert_eq!(titles.preview(&items[0]), titles.title(&items[0]));
+    items[0].path = "work/予告/February/Workshop.png".into();
+    titles.update(&items);
+    assert_eq!(titles.title(&items[0]), "予告/February · Workshop.png");
+    titles.update(&[]);
+    titles.update(&items);
+    assert_eq!(titles.title(&items[0]), "Workshop.png");
 }
 
 // Derive the folder from today's path, never from an old saved title
@@ -89,12 +144,6 @@ fn qualified_title(item: &ShelfItem, title: &str) -> String {
     title.to_owned()
 }
 
-pub(super) fn preview_title(items: &[ShelfItem], index: usize) -> String {
-    // Keep the source in the preview and drag caption, even after the
-    // user hands off the other file with the same name.
-    qualified_title(&items[index], &display_titles(items)[index])
-}
-
 #[test]
 fn the_preview_keeps_its_folder_after_cleanup_restart_and_unpin() {
     let mut items: Vec<ShelfItem> = serde_json::from_value(serde_json::json!([
@@ -103,16 +152,20 @@ fn the_preview_keeps_its_folder_after_cleanup_restart_and_unpin() {
         {"path": "private/note.txt", "managed": true, "pinned": true, "name": "Quote"}
     ]))
     .unwrap();
-    assert_eq!(preview_title(&items, 1), "Final · report.txt");
+    let mut titles = RowTitles::default();
+    titles.update(&items);
+    assert_eq!(titles.preview(&items[1]), "Final · report.txt");
     items.remove(0);
     let saved = serde_json::to_vec(&items).unwrap();
     let mut restored: Vec<ShelfItem> = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(preview_title(&restored, 0), "Final · report.txt");
-    assert_eq!(preview_title(&restored, 1), "Quote");
+    let mut titles = RowTitles::default();
+    titles.update(&restored);
+    assert_eq!(titles.preview(&restored[0]), "Final · report.txt");
+    assert_eq!(titles.preview(&restored[1]), "Quote");
     restored[0].path = "Work/Released/report.txt".into();
-    assert_eq!(preview_title(&restored, 0), "Released · report.txt");
+    assert_eq!(titles.preview(&restored[0]), "Released · report.txt");
     restored[0].pinned = false;
-    assert_eq!(preview_title(&restored, 0), "Released · report.txt");
+    assert_eq!(titles.preview(&restored[0]), "Released · report.txt");
 }
 
 // Wrapping hints belong only to the visible label, never a path, the
