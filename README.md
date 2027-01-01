@@ -19,9 +19,16 @@ to copy the original file or the full saved snippet.
 Press **Esc** to return to the displayed row. You can preview WebP on
 Windows and Linux, including the Nix and AppImage builds.
 
-On GNOME you can drag text and links back into Firefox
-even with the Shell extension off. If a text box refuses an image, you
-can reopen the shelf and try a different destination.
+With the shelf in focus, press **Ctrl+V** to add what you copied.
+To paste into a message, select only text and links on the shelf and
+press **Ctrl+C**. Selecting a file as well copies the group as files.
+
+On GNOME you can drag text and links back into Firefox even with the
+Shell extension off. When Firefox provides a link title, the shelf shows it
+alongside the address. Copying the link gives you its original URL.
+To send just one passage, select it in the preview
+and drag it into the message. The whole note stays on the shelf.
+If a text box refuses an image, reopen the shelf and try another destination.
 
 Yeet keeps pictures dragged from Firefox on Wayland as PNG files.
 Drag a picture into a draft to attach it. To paste its source into the
@@ -176,11 +183,11 @@ server every 0.12 seconds whether a pointer button is still held. That
 sampling starts with the drag and stops with it; between drags there is
 nothing to sample and no timer to run.
 
-The one repeating timer left samples the shelf's position every 0.6 seconds,
-and only while the shelf is both on screen and somewhere the user dragged it
-to: neither the window manager nor GTK reports the end of an interactive move,
-so the position can only be learned by looking. Hiding the shelf takes one
-last sample and stops the timer.
+When you press the shelf's grip, Yeet checks for release every 0.12 seconds
+because the window manager can consume the release event. It saves a new
+position only if you moved the shelf and let go. The check stops on release
+or when you hide the shelf. With the grip focused, each arrow key moves
+the shelf and saves the new position without starting a drag.
 
 ## Platform integration
 
@@ -227,8 +234,12 @@ last sample and stops the timer.
   the previous registration when possible.
 - Clipboard capture, image/text preview, context actions, persistent settings,
   configurable edge width, shelf opacity and per-user autostart.
-- Drag the shelf by its grip to put it anywhere, and it reappears there next
-  time. Choosing a screen edge in settings anchors it back to that edge.
+- On X11, XWayland and Windows, drag the grip, or Tab to it and use the
+  arrow keys. The shortcut and `yeet --toggle` open the shelf where you
+  left it. On a smaller display the shelf
+  stays in view and remembers your original position. A drag or a click
+  on the screen edge opens it at the chosen edge for that visit. Changing
+  the edge in Settings clears the saved position.
 - Full keyboard navigation and GTK accessibility metadata, English/Japanese UI,
   reduced-motion support, and Linux StatusNotifier plus native Windows tray
   menus.
@@ -282,9 +293,9 @@ The AppImage carries its own GTK 4 runtime, so it runs on any distribution
 without installing anything else:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.13-linux-x86_64.AppImage
-chmod +x yeet-0.7.13-linux-x86_64.AppImage
-./yeet-0.7.13-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.14-linux-x86_64.AppImage
+chmod +x yeet-0.7.14-linux-x86_64.AppImage
+./yeet-0.7.14-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup (installs, updates and removes)
@@ -293,9 +304,9 @@ chmod +x yeet-0.7.13-linux-x86_64.AppImage
 published checksums, installs it and records what it wrote:
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.13-linux-x86_64
-chmod +x yeetup-0.7.13-linux-x86_64
-./yeetup-0.7.13-linux-x86_64 install      # into ~/.local, no sudo
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.14-linux-x86_64
+chmod +x yeetup-0.7.14-linux-x86_64
+./yeetup-0.7.14-linux-x86_64 install      # into ~/.local, no sudo
 ```
 
 Later, `yeetup update` moves to the newest release, `yeetup status` reports what
@@ -310,7 +321,7 @@ always-on-top shelf, no tray icon and no global shortcut.
 Download the current release archive and install it under `/usr/local`:
 
 ```sh
-version=0.7.13
+version=0.7.14
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

@@ -39,7 +39,7 @@ since v0.7.7 includes a separate zip for GNOME Shell 45–51. Install or replace
 it under your own account when you update Yeet.
 
 ```sh
-version=0.7.13
+version=0.7.14
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 archive="yeet-${version}-linux-gnome.shell-extension.zip"
 curl -fLO "$base/$archive"
@@ -121,6 +121,37 @@ the updated extension and with it disabled. Restart Yeet after switching.
    the path is for the second picture. Back on
    the shelf, right-click it and choose **Reveal in file manager**. Files
    should select the second picture and the shelf should get out of the way.
+9. With the extension off, use the grip to move the shelf near the right
+   edge of a wide display. Hide it, switch to a narrower display and open it
+   with `yeet --toggle`. The whole shelf should fit. Click the grip without
+   moving it, then hide the shelf. Back on the wide display, `yeet --toggle`
+   should restore your chosen position. Drag it somewhere else and release.
+   Reopen the shelf and check that it remembers the new position.
+   Leave a pin on the shelf and hide it. Start dragging a link from
+   Firefox. With **Show while dragging** on, the shelf should appear at
+   the chosen screen edge. Cancel and release. The shelf should disappear.
+   Reopen it with `yeet --toggle` and repeat. This time it should stay
+   open at the saved position. The pin should survive both cancellations.
+   Tab to the grip and press Left. Check that the entire shelf moves.
+   Tab to the list and press Down. Only the selection should change.
+10. Copy two lines including Japanese text and an emoji. Focus the shelf
+    and press Ctrl+V. Press Space, select just the first line and drag it
+    over a Firefox text box. Press Esc before releasing. The box should
+    stay empty and the preview should stay open. Repeat without Esc and
+    check that the text matches exactly. The original note should still
+    contain both lines.
+11. With the extension off, drag a pinned file to a short Files window,
+    cancel with Esc, then repeat and let Files copy it. Drag two different
+    links from Firefox to the shelf. Check their names and addresses. In a
+    taller Firefox window, drop a link into the bottom of a text area below
+    the height of Files. The full URL should appear once. Repeat with the
+    other link, then try a selected passage from a preview.
+12. In a disposable profile, make the shelf storage directory read-only.
+    Try removing two selected files and adding a photo. Check the failure
+    notice, the selection and the saved shelf. Restore write access and
+    retry. Repeat with the settings directory and **Show while dragging**.
+    A failed save should leave the switch at its previous value. Try the
+    last setting at double text size and read the error without scrolling.
 
 ## Global shortcut
 

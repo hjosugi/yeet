@@ -1,4 +1,4 @@
-.TH YEET 1 "January 2027" "Yeet 0.7.13" "User Commands"
+.TH YEET 1 "January 2027" "Yeet 0.7.14" "User Commands"
 .SH NAME
 yeet \- native drag-and-drop shelf for Wayland and Windows
 .SH SYNOPSIS
@@ -54,11 +54,21 @@ Restore the most recently removed shelf entries within five minutes,
 while Yeet is running. This does not undo file operations.
 .TP
 .B Ctrl+C
-Copy selected files or the contents of a single snippet.
+Copy selected text and links together as text. If the selection also
+includes a file, copy the group as files.
 In a preview, copy only the displayed item or the selected text.
+.TP
+.B Ctrl+V
+Add the clipboard contents to the focused shelf.
 .TP
 .B Space
 Preview the focused item.
+.TP
+.B Arrow keys on the grip
+On X11 and XWayland, use Tab or Shift+Tab to focus the grip, then move
+the shelf with the arrow keys. The shortcut and
+.B yeet \-\-toggle
+reopen it at the saved position. Automatic reveals use the screen edge.
 .TP
 .B Left, Right
 Compare pictures in shelf order while previewing an image.

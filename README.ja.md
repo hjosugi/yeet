@@ -18,16 +18,22 @@ Yeet は Wayland と Windows で、ファイルやフォルダー、選択した
 Windows と Linux のどちらでも WebP 画像をプレビューできます。
 Nix 版と AppImage 版でも、追加の画像ローダーは不要です。
 
-GNOME Shell 拡張を使っていない場合も、棚から Firefox の
-入力欄に文章やリンクをドラッグできます。画像を受け取れない入力欄に落とした後も、
-棚を開き直して別の場所へ渡せます。
+棚にフォーカスがあるときに **Ctrl+V** を押すと、コピーした内容を棚に追加できます。
+メッセージの本文に貼るには、棚で文章とリンクだけを選んで **Ctrl+C** を押します。
+ファイルも一緒に選ぶと、すべてファイルとしてコピーします。
+
+GNOME Shell 拡張を使っていない場合も、棚から Firefox の入力欄に文章やリンクを
+ドラッグできます。Firefox がリンク名も渡したときは、棚に名前と URL が並びます。
+リンクをコピーすると、元の URL が入ります。
+一部だけ引用するには、プレビューで範囲を選んで本文にドラッグします。
+文章全体は棚に残ります。画像を受け取れない入力欄に落とした後も、棚を開き直して
+別の場所へ渡せます。
 
 Wayland の Firefox から棚に置いた画像は PNG のままメールに添付できます。
 出典を本文に貼るには、画像を右クリックして
 **出典リンクをコピー** を選びます。保存や送信のときに初めて添付を読み込む
 メールソフトもあります。Yeet を終了したり翌日も作業したりするなら、添付前に
-画像をピン留めしておいてください。文章やリンクを本文に入れるときは、
-棚で **Ctrl+C** を押して貼り付けます。
+画像をピン留めしておいてください。
 
 Linux では棚からのドラッグは通常コピーで、移動するときは Shift を押しながら
 ドラッグを始めます。Windows では同じドライブへのドロップは移動になり、
@@ -48,7 +54,7 @@ Ctrl を押すとコピーします。ピン留めした項目を含む場合は
 先に移動先のアプリで移動を取り消してください。
 
 棚に2件以上あるときは **次のピンへ** でピン留めした項目を順にたどれます。
-下部の ✓ は選択件数を示します。**ピンなし○件を外す** は棚全体が対象です。
+下部の ✓ は選択件数を示します。**ピンなしを外す** の件数は棚全体が対象です。
 選択した項目だけを外すには **Delete** を押します。
 
 **起動時に棚を復元** をオフにすると、次回は保存済みの棚を残したまま、
@@ -84,6 +90,12 @@ GNOME で棚を画面端の最前面に保つには、アプリと併せて
    Esc でプレビューと棚を順に閉じ、そのまま **Ctrl+V** で2枚目のパスを貼り付けます。
    棚で2枚目を右クリックし、
    **ファイルマネージャーで表示** を選ぶと Files でその画像が選択されます。
+7. 拡張機能なしの GNOME で、棚の上の取っ手をドラッグして移動し、Esc で隠します。
+   Firefox のリンクをドラッグして棚が画面端に出たら、Esc で中止してボタンを離します。
+   棚は再び隠れ、`yeet --toggle` で手動で決めた位置に戻ります。
+8. 日本語を含む2行の文章をコピーし、棚をクリックして **Ctrl+V** で追加します。
+   **Space** で開き、1行目だけを選んで Firefox の入力欄へドラッグします。
+   選んだ部分が一度だけ入り、棚には2行とも残ることを確認します。
 
 ## Quick start
 
@@ -167,10 +179,10 @@ top-level windowの生成通知を受けるだけで、監視対象のapplicatio
 問い合わせます。この問い合わせはdragとともに始まりdragとともに終わります。
 drag中でなければ見るものはなく、timerも動きません。
 
-残っている繰り返しtimerはshelfの位置を0.6秒ごとに読むものだけで、shelfが表示中
-かつuserがdragで動かした場合にのみ動きます。interactive moveの終了はwindow
-managerもGTKも通知しないため、位置は見に行くしか知る方法がないからです。shelfを
-隠すときに最後の1回を読み、timerは止まります。
+ウィンドウの移動中は、ボタンを離しても Yeet に通知が届かないことがあります。
+棚の取っ手を押すと、ボタンを離すか棚を隠すまで、0.12 秒ごとに押下状態を確認します。
+ドラッグで決めた位置は、棚を動かしてボタンを離したときに保存します。
+取っ手を Tab で選び、矢印キーで動かした場合は、その都度位置を保存します。
 
 ## 現在の主な機能
 
@@ -189,8 +201,11 @@ managerもGTKも通知しないため、位置は見に行くしか知る方法�
 - Windowsのglobal shortcutは既定のCtrl+Alt+Yから変更できます。登録が競合した場合は
   Settingsへ明確なerrorを表示し、可能なら以前のshortcutを復元します。変更後も同じ
   shortcutのdouble pressでclipboardを取り込みます。
-- shelfはgripをdragして好きな位置へ移動でき、次回もその位置に出ます。設定で
-  画面端を選び直すと、その端へのanchorに戻ります。
+- X11、XWayland、Windows では、棚の取っ手をドラッグするか、Tab で取っ手を
+  選んで矢印キーを押すと位置を決められます。
+  ショートカットや `yeet --toggle` で開くとその位置に戻ります。小さい画面では
+  棚が収まる場所に一時的に移ります。ドラッグ中の自動表示や画面端からの呼び出しでは、
+  保存位置を保ったまま設定した端に表示されます。設定で左右を切り替えると位置をリセットできます。
 - shelf背景の不透明度を設定できます。
 - 「ドラッグ中に自動で表示」: どこかでdragが始まった時点でshelfが現れ、使われずに
   dragが終われば自動的に引っ込みます。既定でonで、Settingsから切り替えられます。
@@ -237,9 +252,9 @@ AppImageはGTK 4のruntimeを同梱しているため、他に何もインスト
 どのディストリビューションでも動きます。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.13-linux-x86_64.AppImage
-chmod +x yeet-0.7.13-linux-x86_64.AppImage
-./yeet-0.7.13-linux-x86_64.AppImage --hidden
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeet-0.7.14-linux-x86_64.AppImage
+chmod +x yeet-0.7.14-linux-x86_64.AppImage
+./yeet-0.7.14-linux-x86_64.AppImage --hidden
 ```
 
 ### yeetup（インストール・更新・削除）
@@ -248,9 +263,9 @@ chmod +x yeet-0.7.13-linux-x86_64.AppImage
 インストールして、書き込んだファイルを記録します。
 
 ```sh
-curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.13-linux-x86_64
-chmod +x yeetup-0.7.13-linux-x86_64
-./yeetup-0.7.13-linux-x86_64 install      # sudo不要、~/.local へ
+curl -fLO https://github.com/hjosugi/yeet/releases/latest/download/yeetup-0.7.14-linux-x86_64
+chmod +x yeetup-0.7.14-linux-x86_64
+./yeetup-0.7.14-linux-x86_64 install      # sudo不要、~/.local へ
 ```
 
 以降は`yeetup update`で最新リリースへ更新、`yeetup status`で状態確認、
@@ -265,7 +280,7 @@ global shortcutは動作しません。
 現在のリリースアーカイブをダウンロードし、`/usr/local` へインストールします。
 
 ```sh
-version=0.7.13
+version=0.7.14
 base="https://github.com/hjosugi/yeet/releases/download/v${version}"
 curl -fLO "$base/yeet-${version}-linux-x86_64.tar.gz"
 curl -fLO "$base/SHA256SUMS-linux.txt"

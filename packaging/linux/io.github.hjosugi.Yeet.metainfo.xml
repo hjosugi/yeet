@@ -32,6 +32,16 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.14" date="2027-01-02">
+      <description>
+        <p>Keep your chosen shelf position when switching to a smaller
+        screen and back. Drag the grip and release it to save a new
+        position. Hiding the shelf during a move keeps the previous one.</p>
+        <p>Drag a quotation from a preview into Firefox, even after using
+        a smaller window as a drop target. See link titles alongside their
+        addresses and press Ctrl+V on the shelf to add clipboard contents.</p>
+      </description>
+    </release>
     <release version="0.7.13" date="2027-01-02">
       <description>
         <p>Preview WebP pictures on Linux even when the system image loader
