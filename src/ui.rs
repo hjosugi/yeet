@@ -1014,13 +1014,13 @@ impl Ui {
     fn show(self: &Rc<Self>, monitor: Option<&gdk::Monitor>) {
         self.cancel_pending_hide();
         self.update_recovery();
-        match monitor {
-            Some(monitor) => {
-                platform::set_shelf_monitor(&self.shelf, monitor, self.settings.borrow().edge)
-            }
-            // Opened deliberately, so the shelf keeps the position the user
-            // dragged it to instead of a monitor a drag happened to name.
-            None => platform::set_reveal_monitor(None),
+        if let Some(monitor) = monitor {
+            platform::set_shelf_monitor(&self.shelf, monitor, self.settings.borrow().edge);
+        } else if !self.shelf_shown.get() {
+            // Only a new reveal returns to the saved position. Dropping on
+            // the open shelf provides no monitor, but subsequent resizes
+            // must still follow the edge where the user opened it.
+            platform::set_reveal_monitor(None);
         }
         self.shelf_shown.set(true);
         if platform::uses_premapped_shelf() {

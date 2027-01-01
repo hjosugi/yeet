@@ -45,6 +45,14 @@ def expect_clipboard(data):
     wait_for(f"clipboard did not contain {data!r}", lambda: clipboard() == data)
 
 
+def expect_file_clipboard(path):
+    # A text field gets the path. A file manager must get exactly the same
+    # revision as a single file, even if other rows are still selected.
+    expect_clipboard(bytes(path))
+    uris = clipboard("text/uri-list").splitlines()
+    assert uris == [path.as_uri().encode()], (path, uris)
+
+
 def wait_for(description, ready):
     deadline = time.monotonic() + 10
     while not ready():
@@ -374,6 +382,31 @@ def check_saved_position(home):
         xdo("windowmove", window, "90", "80", "sleep", "0.8", "key", "Escape")
         time.sleep(0.4)
         assert saved() == [60, 45], "a move without the grip replaced the saved position"
+
+        # A drop or command-line addition updates the visible shelf. Even
+        # after it resizes, it belongs on the edge that opened it. Only
+        # reopening it explicitly should return to the saved position.
+        xdo("mousemove", str(width - 2), "180", "click", "1")
+        window = opened_window("^Yeet$")
+        time.sleep(0.5)
+        edge = geometry(window)
+        right = edge["X"] + edge["WIDTH"]
+        assert width - 16 <= right < width, edge
+        extra = home / "add while open.txt"
+        extra.write_text("extra")
+        subprocess.run([sys.argv[1], extra], env=app_environment(home), check=True)
+        rows = json.loads((home / "data/yeet/shelf.json").read_bytes())
+        assert [row["path"] for row in rows] == [str(extra)]
+        xdo("windowsize", window, str(edge["WIDTH"] + 30), str(edge["HEIGHT"]))
+        time.sleep(0.6)
+        larger = geometry(window)
+        assert larger["WIDTH"] > edge["WIDTH"], larger
+        assert larger["X"] + larger["WIDTH"] == right, (edge, larger)
+        assert saved() == [60, 45]
+        toggle(home)
+        window = reopen()
+        reopened = geometry(window)
+        assert [reopened["X"], reopened["Y"]] == saved(), reopened
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -619,7 +652,7 @@ def check(home, received):
         xdo("key", "ctrl+End", "shift+Left", "ctrl+c")
         expect_clipboard("モ".encode())
         xdo("key", "ctrl+Home", "ctrl+c")
-        expect_clipboard(bytes(note))
+        expect_file_clipboard(note)
         xdo("key", "ctrl+a", "ctrl+c")
         expect_clipboard(contents)
         close_preview(window)
@@ -627,30 +660,30 @@ def check(home, received):
         # Start with a different revision on the clipboard. Ctrl+C in the
         # preview must copy just the open file, even with all rows selected.
         xdo("key", "Home", "Down", "ctrl+c")
-        expect_clipboard(bytes(files[0]))
+        expect_file_clipboard(files[0])
         xdo("key", "space")
         opened_window(r"v2\.jpg$")
         close_preview(window)
         xdo("key", "Home", "ctrl+a", "space")
         opened_window(r"v3\.webp$")
         xdo("key", "ctrl+c")
-        expect_clipboard(bytes(files[1]))
+        expect_file_clipboard(files[1])
         # Compare adjacent revisions without closing the preview. Copies
         # must follow the displayed file even with all rows selected.
         xdo("key", "Right")
         opened_window(r"v2\.jpg$")
         xdo("key", "Right", "ctrl+c")
-        expect_clipboard(bytes(files[0]))
+        expect_file_clipboard(files[0])
         xdo("key", "Left")
         opened_window(r"v3\.webp$")
         xdo("key", "Left", "ctrl+c")
-        expect_clipboard(bytes(files[1]))
+        expect_file_clipboard(files[1])
         # Tab from the picture to Next. At the end, Enter should neither
         # reverse the direction nor close the preview.
         xdo("key", "Tab", "Return", "sleep", "0.4")
         opened_window(r"v2\.jpg$")
         xdo("key", "Return", "sleep", "0.4", "key", "ctrl+c")
-        expect_clipboard(bytes(files[0]))
+        expect_file_clipboard(files[0])
         xdo("key", "Left")
         preview = opened_window(r"v3\.webp$")
         # Two keystrokes can arrive before the next frame. The first
@@ -658,7 +691,7 @@ def check(home, received):
         for _ in range(4):
             xdo("key", "--delay", "1", "Right", "Left", "ctrl+c", "sleep", "0.15")
             assert xdo("getwindowname", preview).endswith(files[1].name)
-            expect_clipboard(bytes(files[1]))
+            expect_file_clipboard(files[1])
         # The file manager can rename the open revision while the
         # preview is on screen. Its path must follow the same shelf ID.
         renamed = home / "配布用 v3.webp"
@@ -668,7 +701,7 @@ def check(home, received):
             lambda: json.loads(state.read_bytes())[0]["path"] == str(renamed),
         )
         xdo("key", "ctrl+c")
-        expect_clipboard(bytes(renamed))
+        expect_file_clipboard(renamed)
         renamed.rename(files[1])
         wait_for("shelf lost order or identity", lambda: state.read_bytes() == before)
         close_preview(window)

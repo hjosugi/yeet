@@ -11,7 +11,8 @@ and drag them out. Cancelling a drag leaves your items on the shelf.
 To check which revision you have, select a file and press **Space**.
 Use **←** and **→** to compare pictures in shelf order.
 In the preview, **Ctrl+C** copies just that item, even if several rows
-are selected on the shelf. A file pastes as its path in a text editor.
+are selected on the shelf. Paste into a folder to copy the file, or into
+a text editor to insert its path.
 For a picture captured from the web, **Ctrl+C** copies the image.
 Select a passage with the mouse or **Shift+Arrow** to copy only that text.
 For long documents the preview shows the first 256 KiB. Clear the selection

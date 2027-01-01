@@ -492,7 +492,7 @@ pub(super) fn copy_items(items: &[&ShelfItem], clipboard: &gdk::Clipboard) -> Op
         if item.managed {
             tr("file_copied")
         } else {
-            tr("path_copied")
+            tr("file_and_path_copied")
         }
     } else {
         tr("files_copied")

@@ -146,20 +146,29 @@ fn pin_action(item: &ShelfItem) -> &'static str {
     })
 }
 
-fn pin_details(item: &ShelfItem, temporary: bool) -> String {
-    let mut lines = Vec::new();
+fn pin_help(item: &ShelfItem, temporary: bool, heading: &str) -> String {
+    let mut lines = vec![heading];
     if item.pinned {
         lines.push(tr("unpin_result"));
     }
     if temporary {
         lines.push(tr("pin_temporary"));
-    } else if !item.pinned {
-        lines.push(tr("pin_saved"));
     }
     if !item.managed {
         lines.push(tr("pin_reference"));
     }
     lines.join("\n")
+}
+
+// Keep the full restoration policy in Settings and the spoken description.
+// A tooltip spanning several rows hides the next revision at large text sizes.
+fn pin_description(item: &ShelfItem, temporary: bool, title: &str) -> String {
+    let mut text = pin_help(item, temporary, title);
+    if !item.pinned && !temporary {
+        text.push('\n');
+        text.push_str(tr("pin_saved"));
+    }
+    text
 }
 
 #[test]
@@ -171,14 +180,19 @@ fn pin_hints_distinguish_originals_from_shelf_copies_and_temporary_pins() {
         for managed in [false, true] {
             item.managed = managed;
             for temporary in [false, true] {
-                let text = pin_details(&item, temporary);
+                let text = pin_description(&item, temporary, "chart.png");
+                let tooltip = pin_help(&item, temporary, pin_action(&item));
                 assert_eq!(
                     pin_action(&item),
                     tr(if pinned { "unpin_item" } else { "pin_item" })
                 );
-                assert_eq!(text.contains(tr("pin_reference")), !managed);
-                assert_eq!(text.contains(tr("unpin_result")), pinned);
-                assert_eq!(text.contains(tr("pin_temporary")), temporary);
+                for message in [&text, &tooltip] {
+                    assert_eq!(message.contains(tr("pin_reference")), !managed);
+                    assert_eq!(message.contains(tr("unpin_result")), pinned);
+                    assert_eq!(message.contains(tr("pin_temporary")), temporary);
+                }
+                assert!(tooltip.starts_with(pin_action(&item)));
+                assert!(!tooltip.contains(tr("pin_saved")));
                 assert_eq!(text.contains(tr("pin_saved")), !pinned && !temporary);
             }
         }
@@ -247,7 +261,7 @@ fn update_pin(
         title.clone()
     };
     row.update_property(&[gtk::accessible::Property::Label(&name)]);
-    let description = format!("{title}\n{}", pin_details(item, temporary));
+    let description = pin_description(item, temporary, &title);
     pin.update_property(&[
         gtk::accessible::Property::Label(pin_action(item)),
         gtk::accessible::Property::Description(&description),
@@ -453,13 +467,7 @@ impl Ui {
                 .items()
                 .iter()
                 .find(|item| item.id == id)
-                .map(|item| {
-                    format!(
-                        "{}\n{}",
-                        pin_action(item),
-                        pin_details(item, model.is_temporary())
-                    )
-                })
+                .map(|item| pin_help(item, model.is_temporary(), pin_action(item)))
                 .unwrap_or_default()
         });
         update_pin(
