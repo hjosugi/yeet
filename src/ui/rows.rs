@@ -143,12 +143,11 @@ impl Ui {
         } else {
             item.path.display().to_string()
         };
-        name.set_has_tooltip(true);
         let weak = Rc::downgrade(self);
         let id = item.id;
         let detail = tooltip.clone();
         let path = item.path.clone();
-        name.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        row_tooltip(&name, move |tooltip| {
             let Some(ui) = weak.upgrade() else {
                 return false;
             };
@@ -308,11 +307,27 @@ impl Ui {
     }
 }
 
-fn row_button(icon: &str, label: &str, shortcut: &str) -> gtk::Button {
+// GTK can still query the row under the pointer after its menu opens.
+// The resulting tooltip would cover the first actions in the menu.
+fn row_tooltip(widget: &impl IsA<gtk::Widget>, show: impl Fn(&gtk::Tooltip) -> bool + 'static) {
+    widget.set_has_tooltip(true);
+    widget.connect_query_tooltip(move |widget, _, _, _, tooltip| {
+        let in_menu = widget
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| focus.ancestor(gtk::Popover::static_type()).is_some());
+        !in_menu && show(tooltip)
+    });
+}
+
+fn row_button(icon: &str, label: &'static str, shortcut: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.add_css_class("flat");
     button.add_css_class("row-action");
-    button.set_tooltip_text(Some(label));
+    row_tooltip(&button, move |tooltip| {
+        tooltip.set_text(Some(label));
+        true
+    });
     set_button_accessibility(&button, label, shortcut);
     button
 }

@@ -58,6 +58,22 @@ printf '[]' > "$work/empty"
 geometry="$(xdotool getwindowgeometry --shell "$window")"
 width="$(sed -n 's/^WIDTH=//p' <<<"$geometry")"
 height="$(sed -n 's/^HEIGHT=//p' <<<"$geometry")"
+# Under Xvfb, GTK maps both menus and tooltips as separate windows. Keep
+# the pointer still long enough to catch a tooltip obscuring the menu.
+visible_windows() {
+  xdotool search --onlyvisible --pid "$pid" | wc -l
+}
+xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
+baseline="$(visible_windows)"
+xdotool mousemove --window "$window" 110 112 click 3
+sleep 1.5
+if (( $(visible_windows) != baseline + 1 )); then
+  echo "Expected only the row menu above the shelf, without a tooltip." >&2
+  exit 1
+fi
+xdotool key Escape
+xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
+sleep .4
 # Dismissing a row menu or copying from it must preserve the whole
 # selection. Delete makes the actual selection observable in shelf.json.
 for close in Escape Return; do
@@ -77,6 +93,10 @@ done
 xdotool key Home
 xdotool mousemove --window "$window" 110 112
 sleep 1.5
+if (( $(visible_windows) != baseline + 1 )); then
+  echo "The filename tooltip did not return after closing the menu." >&2
+  exit 1
+fi
 xdotool key Down
 kill -0 "$pid"
 xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
