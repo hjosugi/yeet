@@ -217,8 +217,8 @@ messages! {
     "japanese" => ("日本語", "日本語"),
     "summon_on_drag" => ("Show while dragging", "ドラッグ中に自動で表示"),
     "summon_on_drag_hint" => (
-        "Reveal the shelf as soon as a drag starts anywhere, without aiming at the screen edge first.",
-        "どこかでドラッグを始めた時点で棚を表示します。画面端まで運ぶ必要はありません。",
+        "Show the shelf as soon as a drag starts. When off, dragging to the screen edge still opens it.",
+        "ドラッグを始めるとすぐに棚を表示します。オフでも画面端までドラッグすると開きます。",
     ),
     "summon_on_drag_unavailable" => (
         "This session cannot report drags that start elsewhere. Drag to the screen edge to reveal the shelf.",

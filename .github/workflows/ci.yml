@@ -87,6 +87,10 @@ jobs:
         run: bash scripts/test-shelf-undo.sh ./target/release/yeet
       - name: Check the preview clipboard and file manager selection
         run: xvfb-run -a /usr/bin/python3 scripts/test-shelf-actions.py ./target/release/yeet
+      - name: Keep the selected revision in view after a text size change
+        run: >-
+          xvfb-run -a dbus-run-session -- env YEET_XVFB=1 GTK_A11Y=none GSK_RENDERER=cairo
+          cargo test --locked --bin yeet ui::scroll:: -- --ignored
       - name: Retry unanswered and rejected GTK drops
         run: >-
           xvfb-run -a dbus-run-session -- env YEET_XVFB=1

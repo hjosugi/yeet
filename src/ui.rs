@@ -5,6 +5,7 @@ mod originals;
 mod preview;
 mod removal;
 mod rows;
+mod scroll;
 
 // Keep the literal MIME spellings in sync on the two sides of a drag.
 #[cfg(any(not(target_os = "windows"), test))]
@@ -242,7 +243,7 @@ impl Ui {
             .vexpand(true)
             .child(&viewport)
             .build();
-        list.set_adjustment(Some(&scroll.vadjustment()));
+        scroll::install(&list, &scroll.vadjustment());
         outer.append(&scroll);
 
         let missing_notice = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -437,17 +438,6 @@ impl Ui {
                     if let Some(index) = index {
                         ui.focus_row(index, false);
                     }
-                }
-            });
-            let weak = Rc::downgrade(&ui);
-            let previous_page = Cell::new(0.);
-            scroll.vadjustment().connect_changed(move |adjustment| {
-                let page = adjustment.page_size();
-                let previous = previous_page.replace(page);
-                if page < previous
-                    && let Some(ui) = weak.upgrade()
-                {
-                    ui.keep_row_visible(adjustment, previous);
                 }
             });
         }
@@ -869,33 +859,6 @@ impl Ui {
         }
     }
 
-    // A notice can shrink the list after End, Shift+Up, Ctrl+C. Preserve
-    // the bottom of the visible selection when the focused row still fits.
-    fn keep_row_visible(&self, adjustment: &gtk::Adjustment, previous: f64) {
-        let value = adjustment.value();
-        let page = adjustment.page_size();
-        let focus = self.focused_row();
-        let focus_top = focus.as_ref().map(|row| f64::from(row.allocation().y()));
-        let clipped = self
-            .list
-            .selected_rows()
-            .into_iter()
-            .chain(focus)
-            .filter(|row| {
-                let bounds = row.allocation();
-                let center = f64::from(bounds.y() + bounds.height() / 2);
-                let bottom = f64::from(bounds.y() + bounds.height());
-                (value..=value + previous).contains(&center)
-                    && bottom > value + page
-                    && focus_top.is_none_or(|top| top < value || bottom <= top + page)
-            });
-        if let Some(row) = clipped.max_by_key(gtk::ListBoxRow::index) {
-            reveal_row_after_layout(&row, adjustment.clone(), move |_, adjustment| {
-                adjustment.value() == value
-            });
-        }
-    }
-
     fn update_shelf_actions(&self, items: &[ShelfItem]) {
         let removable = items.iter().filter(|item| !item.pinned).count();
         self.clear_button.set_sensitive(removable > 0);
@@ -1283,7 +1246,7 @@ impl Ui {
         };
         // Files can still own the keyboard after a drop. The shelf's
         // focus row must scroll into view even in an inactive window.
-        reveal_row_after_layout(row, adjustment, |row, _| row.is_focus());
+        scroll::reveal_after_layout(row, adjustment, |row, _| row.is_focus());
     }
 
     fn navigate_items(&self, navigation: Navigation, extend_selection: bool) {
@@ -1527,11 +1490,13 @@ impl Ui {
             .active(settings.summon_on_drag && watchable)
             .sensitive(watchable)
             .build();
-        summon_on_drag.set_tooltip_text(Some(tr(if watchable {
+        let summon_hint = tr(if watchable {
             "summon_on_drag_hint"
         } else {
             "summon_on_drag_unavailable"
-        })));
+        });
+        summon_on_drag.set_tooltip_text(Some(summon_hint));
+        summon_on_drag.update_property(&[gtk::accessible::Property::Description(summon_hint)]);
         let auto_hide = gtk::Switch::builder().active(settings.auto_hide).build();
         let restore = gtk::Switch::builder()
             .active(settings.restore_shelf)
@@ -2095,26 +2060,6 @@ fn install_keyboard(ui: &Rc<Ui>) {
     });
     ui.list.add_controller(navigation);
 
-    // GTK moves focus by whole rows but scrolls by a fraction of the page.
-    // Keep GTK's range selection and align the focused row after the move.
-    ui.list.connect_move_cursor(|list, step, _, _, _| {
-        if step != gtk::MovementStep::Pages {
-            return;
-        }
-        let (Some(adjustment), Some(start)) = (list.adjustment(), list.focus_child()) else {
-            return;
-        };
-        let offset = f64::from(start.allocation().y()) - adjustment.value();
-        list.add_tick_callback(move |list, _| {
-            if let Some(row) = list.focus_child() {
-                let bounds = row.allocation();
-                let max_offset = (adjustment.page_size() - f64::from(bounds.height())).max(0.);
-                adjustment.set_value(f64::from(bounds.y()) - offset.clamp(0., max_offset));
-            }
-            glib::ControlFlow::Break
-        });
-    });
-
     let keys = gtk::EventControllerKey::new();
     let ui_for_keys = ui.clone();
     keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -2218,29 +2163,6 @@ fn set_button_accessibility(button: &gtk::Button, label: &str, shortcuts: &str) 
             gtk::accessible::Property::KeyShortcuts(shortcuts),
         ]);
     }
-}
-
-// Changing the offset during allocation can update the adjustment while
-// leaving the viewport at its old position. Check for intervening keyboard
-// or pointer input before scrolling on the next frame.
-fn reveal_row_after_layout(
-    row: &gtk::ListBoxRow,
-    adjustment: gtk::Adjustment,
-    still_needed: impl Fn(&gtk::ListBoxRow, &gtk::Adjustment) -> bool + 'static,
-) {
-    row.add_tick_callback(move |row, _| {
-        if row.height() == 0 {
-            return glib::ControlFlow::Continue;
-        }
-        if still_needed(row, &adjustment) {
-            let bounds = row.allocation();
-            adjustment.clamp_page(
-                f64::from(bounds.y()),
-                f64::from(bounds.y() + bounds.height()),
-            );
-        }
-        glib::ControlFlow::Break
-    });
 }
 
 fn update_selection_accessibility(list: &gtk::ListBox) {
