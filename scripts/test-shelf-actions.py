@@ -307,7 +307,7 @@ def check_repeat_remove(home):
         assert len(before) == len(files)
         # Tab changes focus, not which revisions will go to the recipient.
         expected = [Path(row["path"]).as_uri().encode() for row in before[:3]]
-        for steps in [1, 3]:
+        for steps in [1, 3, 4, 7]:
             forward = ["Tab"] * steps
             back = ["shift+Tab"] * steps
             xdo("key", "Home", "shift+Down", *forward, *back, "ctrl+c", "sleep", "0.3")

@@ -225,20 +225,37 @@ fn install_row_focus(list: &gtk::ListBox) {
     });
 }
 
-// GtkListBox treats tabbing back from the first row button as selecting
-// the row. Traverse the buttons first, then focus the row directly without
-// replacing the range the user selected. Popovers keep their own Tab order.
-fn tab_back_in_row(ui: &Ui) -> glib::Propagation {
-    if let Some(row) = ui.focused_row()
-        && let Some(content) = row.child()
-    {
-        if !content.child_focus(gtk::DirectionType::TabBackward) {
-            row.grab_focus();
+// GtkListBox normally selects a row when Tab crosses a row boundary.
+// Preserve the selection while visiting its controls in either direction.
+// Leave popovers and the ends of the list to GTK.
+fn tab_in_rows(ui: &Ui, focus: &gtk::Widget, backwards: bool) -> glib::Propagation {
+    use gtk::DirectionType::{TabBackward, TabForward};
+    let Some(row) = ui.focused_row() else {
+        return glib::Propagation::Proceed;
+    };
+    if focus.has_css_class("row-action") {
+        let direction = if backwards { TabBackward } else { TabForward };
+        if row
+            .child()
+            .is_some_and(|content| content.child_focus(direction))
+        {
+            return glib::Propagation::Stop;
         }
-        glib::Propagation::Stop
-    } else {
-        glib::Propagation::Proceed
+        if backwards {
+            return row.grab_focus().into();
+        }
+        if let Some(next) = ui.list.row_at_index(row.index() + 1) {
+            return next.grab_focus().into();
+        }
+    } else if backwards
+        && focus.is::<gtk::ListBoxRow>()
+        && row.index() > 0
+        && let Some(previous) = ui.list.row_at_index(row.index() - 1)
+        && let Some(content) = previous.child()
+    {
+        return content.child_focus(TabBackward).into();
     }
+    glib::Propagation::Proceed
 }
 
 fn install_navigation(ui: &Rc<Ui>) {
@@ -255,12 +272,11 @@ fn install_navigation(ui: &Rc<Ui>) {
         let Some(focus) = gtk::prelude::GtkWindowExt::focus(&owner.shelf) else {
             return glib::Propagation::Proceed;
         };
-        if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
-            && modifiers.intersection(gtk::accelerator_get_default_mod_mask())
-                == gdk::ModifierType::SHIFT_MASK
-            && focus.has_css_class("row-action")
-        {
-            return tab_back_in_row(&owner);
+        if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+            let mods = modifiers.intersection(gtk::accelerator_get_default_mod_mask());
+            if mods.is_empty() || mods == gdk::ModifierType::SHIFT_MASK {
+                return tab_in_rows(&owner, &focus, !mods.is_empty());
+            }
         }
         // GtkListBox can swallow the first arrow when only the list has
         // focus. It also only collapses a multi-selection when focus moves.

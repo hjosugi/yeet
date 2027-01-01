@@ -292,6 +292,27 @@ impl Receiver {
         });
     }
 
+    fn check_copy_feedback(&self, window: Window) {
+        // Compare the same header during this run, independent of theme and
+        // font. GTK can replay the last motion when showing the confirmation.
+        let header = || {
+            self.conn
+                .get_image(ImageFormat::Z_PIXMAP, window, 80, 12, 170, 26, u32::MAX)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .data
+        };
+        xdo(&format!(
+            "windowfocus --sync {window} key Home mousemove --window {window} 120 22 sleep 0.3"
+        ));
+        let handle = header();
+        xdo("key ctrl+c sleep 0.35");
+        assert!(header() != handle, "the copy confirmation disappeared");
+        xdo(&format!("mousemove --window {window} 145 22"));
+        wait_for("drag count after pointer movement", || header() == handle);
+    }
+
     fn check_preview_text(&self, window: Window) {
         xdo(&format!(
             "windowfocus --sync {window} sleep 0.4 key Home space"
@@ -416,6 +437,7 @@ fn retry_an_unacknowledged_drop() {
     let window = receiver.first_shelf();
 
     receiver.check_unused_reveal(window);
+    receiver.check_copy_feedback(window);
     assert_eq!(fs::read(&state).unwrap(), original);
     receiver.check_preview_text(window);
     assert_eq!(

@@ -36,8 +36,12 @@ impl Ui {
         // Show what a drag here would send as soon as the user aims at it.
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(self);
-        motion.connect_motion(move |_, _, _| {
-            if let Some(ui) = weak.upgrade()
+        motion.connect_motion(move |motion, _, _| {
+            // GTK replays the last pointer position when the overlay is
+            // drawn, even after a jump to a native Wayland window. Only
+            // real movement should restore the drag label.
+            if motion.current_event_time() != gtk::gdk::CURRENT_TIME
+                && let Some(ui) = weak.upgrade()
                 && ui.copy_result.is_visible()
             {
                 ui.reset_notice();
