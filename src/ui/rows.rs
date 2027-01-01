@@ -690,6 +690,11 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let action = |label: &str| {
             let button = gtk::Button::with_label(label);
+            // A traditional scrollbar takes space from the label.
+            if let Some(text) = button.child().and_downcast::<gtk::Label>() {
+                text.set_wrap(true);
+                text.set_justify(gtk::Justification::Center);
+            }
             button.add_css_class("flat");
             button.add_css_class("context-action");
             menu.append(&button);
@@ -783,7 +788,16 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             }
             action(tr("remove_item")).connect_clicked(move |_| ui.remove_item(id));
         }
-        popover.set_child(Some(&menu));
+        // Keep the full menu when there is room. On a short display GTK
+        // can offer less space on either side of the row than five actions
+        // need. A fixed-height menu would close as soon as it opened.
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .child(&menu)
+            .build();
+        popover.set_child(Some(&scroll));
         let anchor = anchor.clone();
         popover.connect_closed(move |popover| {
             if let Some(ui) = owner_on_close.upgrade() {
@@ -796,7 +810,11 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             {
                 row.grab_focus();
             }
+            // GTK can close a constrained popup from its own layout pass.
+            // It still consults the popover after emitting `closed`.
+            let keep_alive = popover.clone();
             popover.unparent();
+            glib::idle_add_local_once(move || drop(keep_alive));
         });
         popover.popup();
     };

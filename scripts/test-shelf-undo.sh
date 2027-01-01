@@ -7,7 +7,9 @@ binary="$(realpath "${1:-./target/release/yeet}")"
 if [[ "${2:-}" != --isolated ]]; then
   unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
   export XDG_CURRENT_DESKTOP=X11 XDG_SESSION_TYPE=x11
-  exec xvfb-run -a dbus-run-session -- bash "$0" "$binary" --isolated
+  # At this height the second row has too little space above or below
+  # for the full context menu. It must remain open and usable.
+  exec xvfb-run -a -s "-screen 0 640x480x24" dbus-run-session -- bash "$0" "$binary" --isolated
 fi
 
 work="$(mktemp -d)"
@@ -54,6 +56,20 @@ sleep .4
 grep -q 'first.txt' "$state"
 grep -q '写真.txt' "$state"
 cp "$state" "$work/original"
+mapfile -t paths < <(grep '"path"' "$work/original")
+expect_one_row() {
+  local keep="$1"
+  for _ in {1..100}; do
+    if [[ "$(grep -c '"id"' "$state")" == 1 ]] && grep -Fq "${paths[$keep]}" "$state"; then
+      return
+    fi
+    sleep .05
+  done
+  echo "Expected only row $keep to remain after $cycle" >&2
+  cat "$state" >&2
+  exit 1
+}
+
 printf '[]' > "$work/empty"
 geometry="$(xdotool getwindowgeometry --shell "$window")"
 width="$(sed -n 's/^WIDTH=//p' <<<"$geometry")"
@@ -82,7 +98,12 @@ if (( menu_y <= row_y && row_y < menu_y + menu_height )); then
   echo "The menu covered the filename of the chosen row." >&2
   exit 1
 fi
-xdotool key Escape
+# Reach the last action even if it starts below the visible area.
+cycle="remove from the second row menu"
+xdotool key Down Down Down Down Return
+expect_one_row 0
+xdotool key ctrl+z
+wait_for_state "$work/original"
 xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
 sleep .4
 # Dismissing a row menu or copying from it must preserve the whole
@@ -123,7 +144,6 @@ done
 # on restore. Delete must still remove only that one row.
 # Exercise both boundaries. When the focused row is already at the edge,
 # moving to it must still collapse the selection.
-mapfile -t paths < <(grep '"path"' "$work/original")
 for key in Home Up End Down; do
   cycle="selection-$key"
   case "$key" in
@@ -139,15 +159,7 @@ for key in Home Up End Down; do
   wait_for_state "$work/original"
   sleep .15
   xdotool key Delete
-  for _ in {1..100}; do
-    if [[ "$(grep -c '"id"' "$state")" == 1 ]]; then break; fi
-    sleep .05
-  done
-  if [[ "$(grep -c '"id"' "$state")" != 1 ]] || ! grep -Fq "${paths[$keep]}" "$state"; then
-    echo "Deleting the restored selection after $key should leave the other item" >&2
-    cat "$state" >&2
-    exit 1
-  fi
+  expect_one_row "$keep"
   xdotool key ctrl+z
   wait_for_state "$work/original"
   sleep .15

@@ -1520,7 +1520,7 @@ fn install_css() {
          .row-action:not(:disabled):not(.pinned), .shelf-header button:not(:disabled), .shelf-footer button:not(:disabled) { color: @theme_text_color; }\n\
          .row-action.pinned, .boxed-list row:selected .row-action.pinned { background: @theme_fg_color; color: @theme_bg_color; border-radius: 50%; }\n\
          .stack-handle, .context-action { min-height: 34px; }\n\
-         .context-action { padding: 6px 10px; color: @theme_fg_color; }\n\
+         .context-action { padding: 6px 16px; color: @theme_fg_color; }\n\
          .preview-source selection { background: @theme_text_color; color: @theme_base_color; }\n\
          .boxed-list row:selected { background: mix(@theme_base_color, @theme_selected_bg_color, 0.24); color: @theme_text_color; box-shadow: inset 4px 0 @yeet_focus; }\n\
          .yeet-shelf:not(.keyboard-active) .boxed-list row:selected { background: mix(@theme_base_color, @theme_text_color, 0.12); box-shadow: inset 2px 0 mix(@theme_base_color, @theme_text_color, 0.62); }\n\
