@@ -229,6 +229,12 @@ def check_preview_return(home, app, shelf):
     base = visible()
     xdo("key", "space")
     preview = opened_window(r"v3\.webp$")
+    # A short title is visible in full. Repeating it in a tooltip
+    # obscures the top of the preview when it opens under the mouse.
+    center = geometry(preview)["WIDTH"] // 2
+    xdo("mousemove", "--window", preview, str(center), "24", "sleep", "1.2")
+    assert visible() == base | {preview}, "a redundant title covered the preview"
+    xdo("mousemove", "--window", shelf, "130", "80")
     # Put the preview over the stationary pointer even on a wide Xvfb screen.
     pos = geometry(shelf)
     left, top = pos["X"] - 300, pos["Y"] - 60
@@ -262,7 +268,9 @@ def check_temporary_undo(home):
     # It used to clip Restore. Actually click it rather than sending Ctrl+Z.
     style = home / "config/gtk-4.0/gtk.css"
     style.parent.mkdir(parents=True)
-    style.write_text("label, text { font-size: 28px; }")
+    # Scale the viewport's em units with the labels as GTK does on the
+    # desktop. Scaling only labels makes the hit area depend on the font.
+    style.write_text("window, label, text { font-size: 28px; }")
     config = home / "config/yeet/settings.json"
     config.parent.mkdir()
     config.write_text(json.dumps({"restore_shelf": False, "auto_hide": False}))
@@ -274,7 +282,8 @@ def check_temporary_undo(home):
         window = opened_window("^Yeet$")
         xdo("sleep", "0.5", "key", "ctrl+a", "Delete", "sleep", "0.4")
         rect = geometry(window)
-        x, y = rect["WIDTH"] // 2, rect["HEIGHT"] // 4
+        # Restore is centered in the list above the notice and toolbar.
+        x, y = rect["WIDTH"] // 2, rect["HEIGHT"] // 3
         xdo("mousemove", "--window", window, str(x), str(y), "click", "1")
         xdo("sleep", "0.4", "key", "Home", "ctrl+c")
         expect_clipboard(bytes(files[-1]))

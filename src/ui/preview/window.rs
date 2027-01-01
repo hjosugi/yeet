@@ -189,14 +189,10 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
         let bar = gtk::HeaderBar::new();
         let title = gtk::Label::new(None);
         title.add_css_class("title");
-        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        super::elide_with_tooltip(&title);
         title.set_single_line_mode(true);
         window
             .bind_property("title", &title, "label")
-            .sync_create()
-            .build();
-        window
-            .bind_property("title", &title, "tooltip-text")
             .sync_create()
             .build();
         bar.set_title_widget(Some(&title));

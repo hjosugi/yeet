@@ -116,6 +116,20 @@ impl Ui {
     }
 }
 
+// A stationary pointer can end up over the title when the preview opens.
+// Only cover the content with a tooltip if it adds missing information.
+fn elide_with_tooltip(label: &gtk::Label) {
+    label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    label.set_has_tooltip(true);
+    label.connect_query_tooltip(|label, _, _, _, tooltip| {
+        if !label.layout().is_ellipsized() {
+            return false;
+        }
+        tooltip.set_text(Some(&label.text()));
+        true
+    });
+}
+
 fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
     let Ok(texture) = super::image::load(&item.path) else {
         // Leave navigation available even when one revision is broken.
@@ -154,8 +168,7 @@ fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
         let address = gtk::Label::new(Some(&source));
         address.set_hexpand(true);
         address.set_selectable(true);
-        address.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        address.set_tooltip_text(Some(&source));
+        elide_with_tooltip(&address);
         attribution.append(&address);
         let copy = gtk::Button::with_label(tr("copy_source"));
         copy.connect_clicked(move |button| {
