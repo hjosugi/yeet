@@ -88,6 +88,14 @@ impl ShelfItem {
         self.source_uri.as_deref().filter(|_| self.is_shortcut())
     }
 
+    pub fn link_title(&self) -> Option<&str> {
+        self.shortcut_uri()?;
+        // Untitled shortcuts, including existing shelves, store a URL
+        // excerpt as their name. Don't repeat it or use it as a title.
+        let name = self.name.as_deref()?.trim();
+        (!name.is_empty() && !is_web_uri(name)).then_some(name)
+    }
+
     fn is_shortcut(&self) -> bool {
         self.managed
             && self
@@ -106,7 +114,11 @@ impl ShelfItem {
 
     pub fn display_name(&self) -> String {
         if let Some(link) = self.shortcut_uri() {
-            return excerpt_line(link, 80);
+            let address = excerpt_line(link, 80);
+            return match self.link_title() {
+                Some(title) => format!("{title} · {address}"),
+                None => address,
+            };
         }
         if let Some(name) = &self.name {
             return name.clone();
@@ -924,6 +936,15 @@ impl ShelfModel {
         uri: &str,
         deduplicate_items: bool,
     ) -> io::Result<AddReport> {
+        self.add_browser_link(uri, None, deduplicate_items)
+    }
+
+    pub fn add_browser_link(
+        &mut self,
+        uri: &str,
+        title: Option<&str>,
+        deduplicate_items: bool,
+    ) -> io::Result<AddReport> {
         let uri = uri.trim();
         if !is_web_uri(uri) || uri.contains(char::is_control) {
             return Ok(AddReport {
@@ -936,7 +957,12 @@ impl ShelfModel {
         {
             return Ok(AddReport::duplicate(item));
         }
-        let name = excerpt_line(uri, 80);
+        // The page's caption is display text only. Keep filenames,
+        // deduplication, clipboard text and the shortcut tied to the URL.
+        let name = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains(char::is_control) && !is_web_uri(s))
+            .map_or_else(|| excerpt_line(uri, 80), |s| excerpt_line(s, 80));
         let shortcut = format!("[InternetShortcut]\nURL={uri}\n");
         let stem = glib::Uri::parse(uri, glib::UriFlags::NONE)
             .ok()

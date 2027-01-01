@@ -9,7 +9,7 @@ pub(super) const MOZ_URL: &str = "text/x-moz-url";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AsyncDrop {
-    BrowserImage,
+    Browser,
     Text,
 }
 
@@ -21,9 +21,10 @@ pub(super) fn async_drop(
         return None;
     }
     if formats.contain_mime_type(MOZ_URL)
-        && formats.mime_types().iter().any(|m| m.starts_with("image/"))
+        && (!formats.contains_type(gdk::FileList::static_type())
+            || formats.contain_mime_type("text/uri-list"))
     {
-        return Some(AsyncDrop::BrowserImage);
+        return Some(AsyncDrop::Browser);
     }
     if !formats.contains_type(gdk::FileList::static_type())
         && !formats.contains_type(gdk::Texture::static_type())
@@ -83,28 +84,27 @@ impl AsyncDrop {
         use super::{browser, present_result, receive_drop};
 
         let formats = drop.formats();
-        let open = async |mime: &str| {
+        let mut open = async |mime: &str| {
             drop.read_future(&[mime], glib::Priority::DEFAULT)
                 .await
                 .ok()
                 .map(|(stream, _)| stream)
         };
-        let accepted = match self {
-            AsyncDrop::Text => {
-                // Firefox on Wayland can advertise both UTF-8 spellings but send
-                // no bytes for the first. A GTK String loses the alternatives.
-                let offered = PLAIN_TEXT_FORMATS
-                    .into_iter()
-                    .filter(|mime| formats.contain_mime_type(mime));
-                read_drop_text(offered, open)
-                    .await
-                    .is_some_and(|text| receive_drop(&ui, &text.to_value(), monitor.as_ref()))
-            }
-            AsyncDrop::BrowserImage => browser::read(&formats, open).await.is_some_and(|item| {
-                let deduplicate = ui.settings.borrow().deduplicate_items;
-                let result = item.store(&mut ui.model.borrow_mut(), deduplicate);
-                present_result(&ui, result, monitor.as_ref())
-            }),
+        let accepted = if self == AsyncDrop::Browser
+            && let Some(item) = browser::read(&formats, &mut open).await
+        {
+            let deduplicate = ui.settings.borrow().deduplicate_items;
+            let result = item.store(&mut ui.model.borrow_mut(), deduplicate);
+            present_result(&ui, result, monitor.as_ref())
+        } else {
+            // Firefox on Wayland can advertise a link or both UTF-8
+            // spellings but send no bytes for the first representation.
+            let offered = PLAIN_TEXT_FORMATS
+                .into_iter()
+                .filter(|mime| formats.contain_mime_type(mime));
+            read_drop_text(offered, open)
+                .await
+                .is_some_and(|text| receive_drop(&ui, &text.to_value(), monitor.as_ref()))
         };
         drop.finish(if accepted {
             gdk::DragAction::COPY
@@ -123,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_images_have_one_reader_without_claiming_links_or_file_previews() {
+    fn browser_links_and_images_have_one_reader_without_claiming_file_previews() {
         use gdk::DragAction as Action;
         let uri = "text/uri-list";
         let png = "image/png";
@@ -131,21 +131,15 @@ mod tests {
             vec![uri, MOZ_URL, png, PLAIN],
             vec![png, PLAIN, uri, MOZ_URL],
             vec![MOZ_URL, "image/jpeg", UTF8, SPACED_UTF8],
+            vec![MOZ_URL, uri, PLAIN],
+            vec![MOZ_URL, "text/html"],
+            vec![UTF8, MOZ_URL, SPACED_UTF8, PLAIN],
         ] {
             let formats = gdk::ContentFormats::new(&types);
-            assert_eq!(
-                async_drop(&formats, Action::COPY),
-                Some(AsyncDrop::BrowserImage)
-            );
+            assert_eq!(async_drop(&formats, Action::COPY), Some(AsyncDrop::Browser));
             assert_eq!(async_drop(&formats, Action::MOVE), None);
         }
-        for types in [
-            vec![MOZ_URL, uri, PLAIN],
-            vec![png, uri],
-            vec![png],
-            vec![uri, UTF8, SPACED_UTF8],
-            vec![MOZ_URL, "text/html"],
-        ] {
+        for types in [vec![png, uri], vec![png], vec![uri, UTF8, SPACED_UTF8]] {
             assert_eq!(
                 async_drop(&gdk::ContentFormats::new(&types), Action::COPY),
                 None

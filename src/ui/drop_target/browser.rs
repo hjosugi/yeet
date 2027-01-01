@@ -8,6 +8,10 @@ use yeet::model::{AddReport, ShelfModel};
 use yeet::uri::is_web_uri;
 
 pub(super) enum BrowserItem {
+    Link {
+        uri: String,
+        title: String,
+    },
     Picture {
         png: glib::Bytes,
         size: (i32, i32),
@@ -23,6 +27,7 @@ impl BrowserItem {
         deduplicate: bool,
     ) -> std::io::Result<AddReport> {
         match self {
+            Self::Link { uri, title } => model.add_browser_link(&uri, Some(&title), deduplicate),
             Self::Picture { png, size, source } => model.add_png(&png, size, source, deduplicate),
             Self::Uris(uris) => add_drop_payload(model, uris, deduplicate),
         }
@@ -39,23 +44,34 @@ pub(super) async fn read(
         && let Some(list) = DropPayload::from_uri_list(&text)
     {
         // A thumbnail must never displace real files or a multi-URL drop.
-        if !list.paths.is_empty() || list.remote_uris.len() > 1 {
+        if !list.paths.is_empty() || list.remote_uris.len() > 1 || list.rejected > 0 {
             return Some(BrowserItem::Uris(list));
         }
         uris = list;
     }
-    if uris.remote_uris.is_empty()
+    let mut types = formats.mime_types();
+    types.retain(|mime| mime.starts_with("image/"));
+    // Only associate a caption with its own URL. When the source also
+    // offers pixels, keep the picture and its original attribution.
+    if (uris.remote_uris.is_empty() || types.is_empty())
+        && formats.contain_mime_type(MOZ_URL)
         && let Some(stream) = open(MOZ_URL).await
         && let Some(bytes) = read_bytes(stream).await
-        && let Some(url) = mozilla_url(&bytes)
+        && let Some((uri, title)) = mozilla_url(&bytes)
+        && uris.remote_uris.first().is_none_or(|url| url == &uri)
     {
-        uris.remote_uris.push(url);
+        if types.is_empty()
+            && let Some(title) = title
+        {
+            return Some(BrowserItem::Link { uri, title });
+        }
+        if uris.remote_uris.is_empty() {
+            uris.remote_uris.push(uri);
+        }
     }
 
     // Prefer lossless pixels even when a lossy representation was offered
     // first. Some Firefox formats are advertised but carry no data.
-    let mut types = formats.mime_types();
-    types.retain(|mime| mime.starts_with("image/"));
     types.sort_by_key(|mime| mime.as_str() != "image/png");
     for mime in types {
         let Some(stream) = open(&mime).await else {
@@ -86,7 +102,7 @@ pub(super) async fn read(
 
 // text/x-moz-url has the address on the first line and a title on the
 // second. Mozilla uses UTF-16, while some sources supply UTF-8.
-fn mozilla_url(bytes: &[u8]) -> Option<String> {
+fn mozilla_url(bytes: &[u8]) -> Option<(String, Option<String>)> {
     let decode = match bytes {
         [0xff, 0xfe, ..] | [b'h' | b'H', 0, ..] => Some(u16::from_le_bytes as fn([u8; 2]) -> u16),
         [0xfe, 0xff, ..] | [0, b'h' | b'H', ..] => Some(u16::from_be_bytes as fn([u8; 2]) -> u16),
@@ -102,13 +118,16 @@ fn mozilla_url(bytes: &[u8]) -> Option<String> {
     } else {
         std::str::from_utf8(bytes).ok()?.to_owned()
     };
-    let address = text
+    let mut lines = text
         .trim_start_matches('\u{feff}')
-        .lines()
-        .next()?
         .trim_end_matches('\0')
-        .trim();
-    (is_web_uri(address) && !address.contains(char::is_control)).then(|| address.to_owned())
+        .lines();
+    let address = lines.next()?.trim();
+    if !is_web_uri(address) || address.contains(char::is_control) {
+        return None;
+    }
+    let title = lines.next().map(str::trim).filter(|s| !s.is_empty());
+    Some((address.to_owned(), title.map(str::to_owned)))
 }
 
 #[cfg(test)]
@@ -244,17 +263,72 @@ mod tests {
     }
 
     #[test]
-    fn mozilla_url_takes_only_the_address_and_rejects_truncated_data() {
+    fn mozilla_url_separates_the_title_and_rejects_truncated_data() {
         let text = format!("\u{feff}{PAGE}\r\n写真 🍵");
-        assert_eq!(mozilla_url(text.as_bytes()).as_deref(), Some(PAGE));
+        let expected = Some((PAGE.to_owned(), Some("写真 🍵".to_owned())));
+        assert_eq!(mozilla_url(text.as_bytes()), expected);
         for encode in [u16::to_le_bytes, u16::to_be_bytes] {
             let mut bytes: Vec<_> = text.encode_utf16().flat_map(encode).collect();
-            assert_eq!(mozilla_url(&bytes).as_deref(), Some(PAGE));
+            assert_eq!(mozilla_url(&bytes), expected);
             bytes.pop();
             assert_eq!(mozilla_url(&bytes), None);
         }
         assert_eq!(mozilla_url(b"file:///tmp/photo\nfile"), None);
         assert_eq!(mozilla_url(b"https://example.org/a\0b"), None);
+    }
+
+    #[test]
+    fn firefox_caption_survives_restart_without_changing_link_or_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let mut model = ShelfModel::empty(state.clone());
+        let caption = "配布資料 / handouts 🍵";
+        let moz = format!("{PAGE}\r\n{caption}\0");
+        let bytes: Vec<_> = moz.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let (item, reads) = receive(&[(MOZ_URL, &bytes), ("text/plain", PAGE.as_bytes())]);
+        assert_eq!(reads, [MOZ_URL]);
+        let added = item.unwrap().store(&mut model, true).unwrap();
+        let mut model = ShelfModel::load(state).unwrap();
+        let saved = &model.items()[0];
+        assert_eq!(saved.link_title(), Some(caption));
+        assert_eq!(saved.shortcut_uri(), Some(PAGE));
+        assert_eq!(saved.display_name(), format!("{caption} · {PAGE}"));
+        assert_eq!(
+            fs::read_to_string(&saved.path).unwrap(),
+            format!("[InternetShortcut]\nURL={PAGE}\n")
+        );
+        let other = format!("{PAGE}\nOther caption");
+        let (item, _) = receive(&[
+            ("text/uri-list", PAGE.as_bytes()),
+            (MOZ_URL, other.as_bytes()),
+        ]);
+        let dup = item.unwrap().store(&mut model, true).unwrap();
+        assert_eq!(dup.duplicate_ids, added.added_ids);
+        assert_eq!(model.items()[0].link_title(), Some(caption));
+        let (item, _) = receive(&[(MOZ_URL, other.as_bytes())]);
+        assert_eq!(item.unwrap().store(&mut model, false).unwrap().added, 1);
+        assert_eq!(model.items()[0].link_title(), Some("Other caption"));
+    }
+
+    #[test]
+    fn a_missing_or_mismatched_caption_never_relabels_the_uri_list() {
+        for moz in [
+            String::new(),
+            format!("{PAGE}\n  "),
+            format!("{PAGE}\n{PAGE}"),
+            format!("{PAGE}\nPart\0ial"),
+            "https://other.example/\nAnother page".to_owned(),
+        ] {
+            let (item, _) = receive(&[
+                (MOZ_URL, moz.as_bytes()),
+                ("text/uri-list", PAGE.as_bytes()),
+            ]);
+            let dir = tempfile::tempdir().unwrap();
+            let mut model = ShelfModel::empty(dir.path().join("shelf.json"));
+            item.unwrap().store(&mut model, true).unwrap();
+            assert_eq!(model.items()[0].link_title(), None);
+            assert_eq!(model.items()[0].display_name(), PAGE);
+        }
     }
 
     #[test]
