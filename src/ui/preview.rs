@@ -7,7 +7,6 @@ pub(super) use text::text_excerpt;
 
 use super::{Ui, open_path, show_message};
 use gtk::prelude::*;
-use std::cell::Cell;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,43 +19,6 @@ impl Ui {
         if let Some(window) = self.preview_window.upgrade() {
             window.close();
         }
-    }
-
-    pub(super) fn track_shelf_focus(self: &Rc<Self>) {
-        // On the first drop XWayland can give a row :focus-within
-        // before the shelf has ever had keyboard focus.
-        let weak = Rc::downgrade(self);
-        self.shelf.connect_is_active_notify(move |shelf| {
-            if shelf.is_active() {
-                shelf.add_css_class("keyboard-active");
-                // Never leave one revision on screen when another gets Ctrl+C.
-                if let Some(ui) = weak.upgrade() {
-                    ui.close_preview();
-                }
-            } else {
-                shelf.remove_css_class("keyboard-active");
-            }
-        });
-        // Closing a preview can uncover a row the pointer was resting
-        // over. Only show its hint once the user moves the pointer again.
-        let motion = gtk::EventControllerMotion::new();
-        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        let position = Rc::new(Cell::new((0.0, 0.0)));
-        let entered = position.clone();
-        motion.connect_enter(move |_, x, y| entered.set((x, y)));
-        motion.connect_motion(move |controller, x, y| {
-            // GTK can synthesize motion on unmap. XWayland also reports
-            // a fresh timestamp at the entry point, even when the last
-            // actual movement took place in the preview.
-            if controller.current_event_time() != gtk::gdk::CURRENT_TIME
-                && position.replace((x, y)) != (x, y)
-                && let Some(ui) = weak.upgrade()
-            {
-                ui.suppress_row_hints.set(false);
-            }
-        });
-        self.shelf.add_controller(motion);
     }
 
     pub(super) fn preview_item(self: &Rc<Self>, index: usize) {

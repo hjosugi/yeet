@@ -1,10 +1,7 @@
 //! Keep image navigation, shelf focus and clipboard feedback together.
 
 use super::{image_page, is_image};
-use crate::ui::{
-    KeyboardAction, Ui, close_on_escape, drag_source, keyboard_action, rows,
-    set_button_accessibility, show_message,
-};
+use crate::ui::{Ui, drag_source, keyboard, rows, set_button_accessibility, show_message};
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -236,7 +233,7 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
         gtk::accessible::Property::Description(tr("preview_help")),
         gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
     ]);
-    close_on_escape(window);
+    keyboard::close_on_escape(window);
     ui.preview_window.set(Some(window));
     let owner = Rc::downgrade(ui);
     window.connect_close_request(move |_| {
@@ -318,7 +315,7 @@ impl Preview {
             let Some(window) = controller.widget().and_downcast::<gtk::Window>() else {
                 return glib::Propagation::Proceed;
             };
-            if keyboard_action(key, modifiers) == Some(KeyboardAction::Copy) {
+            if keyboard::is_copy_shortcut(key, modifiers) {
                 preview.copy(&window);
                 return glib::Propagation::Stop;
             }

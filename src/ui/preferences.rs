@@ -1,7 +1,7 @@
 //! Preferences take effect after being saved. Changing language replaces
 //! the controls in place so the dialog stays where the user put it.
 
-use super::{Ui, apply_shelf_opacity, apply_theme, close_on_escape};
+use super::{Ui, apply_shelf_opacity, apply_theme, keyboard::close_on_escape};
 use crate::platform;
 use gtk::{gdk, prelude::*};
 use std::rc::Rc;
