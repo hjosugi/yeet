@@ -386,8 +386,18 @@ pub(super) fn offers_text(item: &ShelfItem) -> bool {
     item.shortcut_uri().is_some() || snippet_mime_type(item) == Some("text/plain")
 }
 
-pub(super) fn mixed_files(items: &[&ShelfItem]) -> bool {
+fn mixed_files(items: &[&ShelfItem]) -> bool {
     items.iter().any(|item| offers_text(item)) && items.iter().any(|item| !offers_text(item))
+}
+
+pub(super) fn selection_hint(items: &[&ShelfItem]) -> Option<&'static str> {
+    if mixed_files(items) {
+        Some(tr("mixed_files"))
+    } else if items.iter().any(|item| item.shortcut_uri().is_some()) {
+        Some(tr("copy_to_body"))
+    } else {
+        None
+    }
 }
 
 pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> String {
@@ -663,6 +673,13 @@ mod tests {
             "最初\nhttps://example.org/\nsecond\n  café 🍵".as_bytes()
         );
         let ordinary = serde_json::from_value(serde_json::json!({"path":"ordinary.txt"})).unwrap();
+        assert_eq!(selection_hint(&items), Some(tr("copy_to_body")));
+        assert_eq!(
+            selection_hint(&[items[1], &ordinary]),
+            Some(tr("mixed_files"))
+        );
+        assert_eq!(selection_hint(&[&ordinary]), None);
+        assert_eq!(selection_hint(&[]), None);
         assert!(selection_payload(&[items[0], &ordinary]).unwrap().is_none());
         assert!(selection_payload(&[]).unwrap().is_none());
     }

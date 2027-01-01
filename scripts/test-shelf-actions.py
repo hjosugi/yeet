@@ -302,6 +302,16 @@ def check_repeat_remove(home):
         before = rows()
         assert rect["WIDTH"] > 400, "large-text fixture did not expand the shelf"
         assert len(before) == len(files)
+        # Tab changes focus, not which revisions will go to the recipient.
+        expected = [Path(row["path"]).as_uri().encode() for row in before[:3]]
+        for steps in [1, 3]:
+            forward = ["Tab"] * steps
+            back = ["shift+Tab"] * steps
+            xdo("key", "Home", "shift+Down", *forward, *back, "ctrl+c", "sleep", "0.3")
+            assert clipboard("text/uri-list").splitlines() == expected[:2], "Tab lost a row"
+            xdo("key", "shift+Down", "ctrl+c", "sleep", "0.3")
+            assert clipboard("text/uri-list").splitlines() == expected, "Tab lost the range anchor"
+        xdo("key", "Home", "ctrl+a", "sleep", "0.3")
         x = rect["X"] + rect["WIDTH"] - 35
         y = rect["Y"] + 87
         xdo("mousemove", str(x), str(y), "click", "1", "sleep", "0.4")
@@ -313,6 +323,61 @@ def check_repeat_remove(home):
         xdo("key", "ctrl+z", "sleep", "0.3", "key", "ctrl+z")
         wait_for("Undo lost order or pins", lambda: rows() == before)
         assert all(path.read_text() == path.name for path in files)
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
+def check_notice_target(home, large=True):
+    # A mixed copy at large text sizes needs two lines. After the timeout,
+    # recentering the shorter shelf can put another row under the pointer.
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir(parents=True)
+    language = "english" if large else "japanese"
+    config.write_text(json.dumps({"language": language, "auto_hide": False}))
+    css = home / "config/gtk-4.0/gtk.css"
+    css.parent.mkdir(parents=True)
+    css.write_text("window { font-size: %dpx; }" % (26 if large else 13))
+    state = home / "data/yeet/shelf.json"
+    files = [home / f"report-{i}.txt" for i in range(6)]
+    for file in files:
+        file.write_text(file.name)
+    entries = [{"path": str(file), "pinned": False} for file in files]
+    for i in range(2):
+        note = state.parent / f"snippets/quote-{i}/note.txt"
+        note.parent.mkdir(parents=True)
+        note.write_text(f"Excerpt {i}")
+        entries.append({"path": str(note), "managed": True, "mime_type": "text/plain"})
+    target = 1 if large else -1
+    entries[target]["pinned"] = True
+    state.write_text(json.dumps(entries))
+    app = subprocess.Popen([sys.argv[1]], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        # Even at normal size, the last row shifts when the list gains
+        # space below it and GTK adjusts the scroll position.
+        keys = ("Home", "ctrl+a") if large else ("End", "shift+Up")
+        xdo("sleep", "0.6", "key", *keys, "sleep", "0.3")
+        small = geometry(window)
+        xdo("key", "ctrl+c", "sleep", "0.6")
+        rect = geometry(window)
+        if large:
+            assert rect["HEIGHT"] > small["HEIGHT"], "notice did not grow the shelf"
+        else:
+            assert rect == small
+        x = rect["X"] + rect["WIDTH"] - 75
+        y = rect["Y"] + (133 if large else 225)
+        xdo("mousemove", str(x), str(y), "sleep", "4.2")
+        assert geometry(window) == rect, "notice moved another row under the pointer"
+        xdo("click", "1", "sleep", "0.4")
+        rows = json.loads(state.read_bytes())
+        assert len(rows) == len(entries) and not any(row["pinned"] for row in rows)
+        xdo("click", "1", "sleep", "0.4")
+        rows = json.loads(state.read_bytes())
+        pinned = [row["path"] for row in rows if row["pinned"]]
+        assert pinned == [entries[target]["path"]], "second click pinned another row"
+        xdo("mousemove", "0", "0")
+        wait_for("notice did not release its space", lambda: geometry(window) == small)
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -742,5 +807,9 @@ if __name__ == "__main__":
         check_saved_position(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_repeat_remove(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_notice_target(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_notice_target(Path(directory), large=False)
     with TemporaryDirectory() as directory, file_manager():
         check_failed_writes(Path(directory))

@@ -310,8 +310,8 @@ messages! {
     "shelf_opacity" => ("Shelf opacity (%)", "棚の不透明度 (%)"),
     "move_shelf" => ("Move shelf", "棚を移動"),
     "move_shelf_hint" => (
-        "Drag the grip or focus it and use the arrow keys.\nThe shortcut reopens the shelf here.\nAutomatic and edge reveals use the chosen edge.",
-        "取っ手をドラッグするか、Tab で選んで矢印キーで移動します。\nショートカットで開くとこの位置に戻ります。\n自動表示や画面端からの呼び出しでは設定した端に出ます。",
+        "Drag the grip or focus it and use the arrow keys.\nRun yeet --toggle to reopen the shelf here.\nAutomatic and edge reveals use the chosen edge.",
+        "取っ手をドラッグするか、Tab で選んで矢印キーで移動します。\nyeet --toggle で開くとこの位置に戻ります。\n自動表示や画面端からの呼び出しでは設定した端に出ます。",
     ),
     "reopen_saved" => (
         "Use the shortcut or yeet --toggle to reopen it at the saved position.",
@@ -391,8 +391,8 @@ messages! {
         "Ctrl+C で選択した文章か表示中の項目をコピーし、Esc でプレビューを閉じます。",
     ),
     "copy_to_body" => (
-        "Select only text and links to copy them as text with Ctrl+C. Dragging may attach a file.",
-        "文章とリンクだけを選ぶと Ctrl+C で本文をコピーできます。ドラッグは添付になる場合があります。",
+        "Ctrl+C copies text and the original URLs of links.\nDragging may attach a file.",
+        "Ctrl+C で文章をコピーします。リンクは元の URL になります。\nドラッグは添付になる場合があります。",
     ),
     "copy_path_hint" => (
         "Ctrl+C copies files. Text fields get their paths.",

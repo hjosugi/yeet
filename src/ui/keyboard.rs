@@ -64,8 +64,7 @@ impl Ui {
         });
         // Closing a preview can uncover a row the pointer was resting
         // over. Only show its hint once the user moves the pointer again.
-        let motion = gtk::EventControllerMotion::new();
-        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let motion = &self.shelf_motion;
         let weak = Rc::downgrade(self);
         let position = Rc::new(Cell::new((0.0, 0.0)));
         let entered = position.clone();
@@ -81,7 +80,6 @@ impl Ui {
                 ui.suppress_row_hints.set(false);
             }
         });
-        self.shelf.add_controller(motion);
     }
 
     pub(super) fn focus_selection(&self) {
@@ -222,10 +220,23 @@ fn install_row_focus(list: &gtk::ListBox) {
     });
 }
 
+// GtkListBox treats tabbing back from the first row button as selecting
+// the row. Traverse the buttons first, then focus the row directly without
+// replacing the range the user selected. Popovers keep their own Tab order.
+fn tab_back_in_row(ui: &Ui) -> glib::Propagation {
+    if let Some(row) = ui.focused_row()
+        && let Some(content) = row.child()
+    {
+        if !content.child_focus(gtk::DirectionType::TabBackward) {
+            row.grab_focus();
+        }
+        glib::Propagation::Stop
+    } else {
+        glib::Propagation::Proceed
+    }
+}
+
 fn install_navigation(ui: &Rc<Ui>) {
-    // GtkListBox only collapses a multi-selection when focus actually
-    // moves. Home on the first row would leave Delete armed for every row.
-    // Leave range selection and button navigation to the focused widget.
     let navigation = gtk::EventControllerKey::new();
     navigation.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(ui);
@@ -236,10 +247,21 @@ fn install_navigation(ui: &Rc<Ui>) {
         // A stationary pointer over another row should not cover the
         // keyboard selection. Real pointer movement enables hints again.
         owner.suppress_row_hints.set(true);
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(&owner.shelf) else {
+            return glib::Propagation::Proceed;
+        };
+        if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
+            && modifiers.intersection(gtk::accelerator_get_default_mod_mask())
+                == gdk::ModifierType::SHIFT_MASK
+            && focus.has_css_class("row-action")
+        {
+            return tab_back_in_row(&owner);
+        }
+        // GtkListBox only collapses a multi-selection when focus actually
+        // moves. Home on the first row would leave Delete armed for every row.
         if !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
             && let Some(KeyboardAction::Navigate(target)) = keyboard_action(key, modifiers)
-            && gtk::prelude::GtkWindowExt::focus(&owner.shelf)
-                .is_some_and(|focus| focus.is::<gtk::ListBoxRow>())
+            && focus.is::<gtk::ListBoxRow>()
         {
             owner.navigate_items(target, false);
             return glib::Propagation::Stop;

@@ -152,6 +152,13 @@ the updated extension and with it disabled. Restart Yeet after switching.
     retry. Repeat with the settings directory and **Show while dragging**.
     A failed save should leave the switch at its previous value. Try the
     last setting at double text size and read the error without scrolling.
+13. At the end of a long list, select a passage and a link together.
+    Press Tab, Shift+Tab, then Ctrl+C. Paste into a text field and check
+    for both the passage and the original URL. Copy again and leave the
+    pointer on the last pin for five seconds. Click twice without moving.
+    Only that pin should change and it should end up as it started.
+    Move away from the shelf to dismiss the message. Repeat with text
+    and a local file selected at double text size.
 
 ## Global shortcut
 

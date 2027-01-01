@@ -2,6 +2,7 @@ mod drag_source;
 mod drop_target;
 mod image;
 mod keyboard;
+mod notice;
 #[cfg_attr(target_os = "windows", path = "ui/originals_windows.rs")]
 mod originals;
 mod placement;
@@ -62,6 +63,7 @@ pub struct Ui {
     originals: RefCell<originals::Originals>,
     settings: Rc<RefCell<Settings>>,
     shelf: gtk::ApplicationWindow,
+    shelf_motion: gtk::EventControllerMotion,
     preview_window: glib::WeakRef<gtk::Window>,
     suppress_row_hints: Cell<bool>,
     list: gtk::ListBox,
@@ -70,6 +72,7 @@ pub struct Ui {
     move_handle: gtk::WindowHandle,
     drag_all: gtk::Label,
     next_pin: gtk::Button,
+    next_pin_slot: gtk::Stack,
     refreshing: Cell<bool>,
     empty: gtk::Label,
     reopen_hint: gtk::Label,
@@ -86,8 +89,7 @@ pub struct Ui {
     pending_hide: Cell<Option<glib::SourceId>>,
     clipboard_button: gtk::Button,
     notice: gtk::Label,
-    notice_timer: Cell<Option<glib::SourceId>>,
-    height_before_notice: Cell<Option<i32>>,
+    timed_notice: RefCell<Option<notice::TimedNotice>>,
     preferences_button: gtk::Button,
     revealer: gtk::Revealer,
     edges: RefCell<Vec<gtk::Window>>,
@@ -159,6 +161,9 @@ impl Ui {
             .build();
         shelf.add_css_class("yeet-shelf");
         shelf.set_accessible_role(gtk::AccessibleRole::Dialog);
+        let shelf_motion = gtk::EventControllerMotion::new();
+        shelf_motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        shelf.add_controller(shelf_motion.clone());
         placement::follow_text_scale(&shelf);
         platform::configure_shelf(&shelf, settings.edge);
 
@@ -207,8 +212,14 @@ impl Ui {
         header.append(&drag_all);
         let next_pin = gtk::Button::new();
         next_pin.add_css_class("flat");
-        next_pin.set_visible(false);
-        header.append(&next_pin);
+        // At large text sizes Next pin can be taller than the drag label.
+        // Keep its height when the last pin is removed, so neither the
+        // first row nor the scroll position jumps between two clicks.
+        let next_pin_slot = gtk::Stack::new();
+        next_pin_slot.set_hhomogeneous(false);
+        next_pin_slot.add_named(&gtk::Box::default(), Some("empty"));
+        next_pin_slot.add_named(&next_pin, Some("next"));
+        header.append(&next_pin_slot);
         outer.append(&header);
 
         let list = gtk::ListBox::new();
@@ -359,6 +370,7 @@ impl Ui {
             originals: RefCell::default(),
             settings: Rc::new(RefCell::new(settings)),
             shelf,
+            shelf_motion,
             preview_window: glib::WeakRef::new(),
             suppress_row_hints: Cell::new(false),
             list,
@@ -367,6 +379,7 @@ impl Ui {
             move_handle,
             drag_all,
             next_pin,
+            next_pin_slot,
             refreshing: Cell::new(false),
             empty: empty.clone(),
             reopen_hint,
@@ -383,8 +396,7 @@ impl Ui {
             pending_hide: Cell::new(None),
             clipboard_button: clipboard.clone(),
             notice,
-            notice_timer: Cell::new(None),
-            height_before_notice: Cell::new(None),
+            timed_notice: RefCell::default(),
             preferences_button: preferences.clone(),
             revealer,
             edges: RefCell::new(Vec::new()),
@@ -464,6 +476,7 @@ impl Ui {
         add_drag_source(&ui.drag_all, &ui, None);
         ui.track_shelf_moves();
         keyboard::install(&ui);
+        ui.track_notice_expiry();
         #[cfg(target_os = "windows")]
         platform::keep_dialogs_above(ui.shelf.upcast_ref());
 
@@ -844,7 +857,7 @@ impl Ui {
         // row's tooltip, which reads the selection to describe pinned drags.
         // Finish updating the IDs before calling back into GTK.
         let rows = self.list.selected_rows();
-        let (count, total, mixed) = {
+        let (count, total, hint) = {
             let model = self.model.borrow();
             let mut selected = self.selected.borrow_mut();
             selected.clear();
@@ -856,7 +869,7 @@ impl Ui {
             (
                 selected.len(),
                 model.items().len(),
-                drag_source::mixed_files(&items),
+                drag_source::selection_hint(&items),
             )
         };
         let mut description = if count == 0 {
@@ -866,9 +879,9 @@ impl Ui {
                 .replace("{selected}", &count.to_string())
                 .replace("{total}", &total.to_string())
         };
-        if mixed {
+        if let Some(hint) = hint {
             description.push('\n');
-            description.push_str(tr("mixed_files"));
+            description.push_str(hint);
         }
         self.count.set_tooltip_text(Some(&description));
         self.count
@@ -888,7 +901,7 @@ impl Ui {
     }
 
     fn refresh_at(self: &Rc<Self>, position: Option<scroll::Position>) {
-        self.rebuild_rows();
+        self.rebuild_rows(position.is_some());
         if self.shelf_shown.get() && !position.is_some_and(|pos| pos.restore(&self.list)) {
             self.focus_selection();
         }
@@ -918,8 +931,9 @@ impl Ui {
         self.drag_all.set_visible(items.len() > 1);
         // Keep the pin shortcut in the same place as the shelf grows or
         // shrinks. A short list can still contain several similar versions.
-        self.next_pin
-            .set_visible(items.len() > 1 && removable < items.len());
+        let show_next = items.len() > 1 && removable < items.len();
+        self.next_pin_slot
+            .set_visible_child_name(if show_next { "next" } else { "empty" });
         self.drag_all
             .set_text(&format!("{} ({})", tr("drag_all"), items.len()));
         let hint = drag_source::drag_hint(items.iter());
@@ -931,8 +945,12 @@ impl Ui {
         }
     }
 
-    fn rebuild_rows(self: &Rc<Self>) {
-        self.reset_notice();
+    fn rebuild_rows(self: &Rc<Self>, editing_row: bool) {
+        if editing_row && !self.model.borrow().is_empty() {
+            self.before_row_edit();
+        } else {
+            self.reset_notice();
+        }
         self.update_recovery();
         // Ignore partial selections while replacing the list. Row indices
         // refer to the old model until the rebuild is complete.
@@ -1094,7 +1112,11 @@ impl Ui {
         }
         let result = drag_source::copy_items(&items, &display.clipboard());
         drop(model);
-        self.show_notice(result.unwrap_or_else(|| tr("copy_failed")));
+        if let Some(message) = result {
+            self.show_copy_result(message);
+        } else {
+            self.show_notice(tr("copy_failed"));
+        }
     }
 
     /// The current index of an item, or `None` once it has left the shelf.
@@ -1299,51 +1321,11 @@ impl Ui {
         }
     }
 
-    fn reset_notice(&self) {
-        if let Some(timer) = self.notice_timer.take() {
-            timer.remove();
-        }
-        // GTK keeps the minimum height forced by a wrapped message.
-        // Give it back when the message leaves, unless the user has
-        // independently enlarged the shelf above that minimum.
-        if let Some(before) = self.height_before_notice.take() {
-            let (width, height) = self.shelf.default_size();
-            if height > before && height <= self.shelf.measure(gtk::Orientation::Vertical, width).0
-            {
-                self.shelf.set_default_height(before);
-            }
-        }
-        let temporary = self.model.borrow().is_temporary();
-        self.notice.set_visible(temporary);
-        if temporary {
-            self.notice.set_text(tr("temporary_shelf"));
-        }
-    }
-
     fn report_write_error(self: &Rc<Self>, key: &str, error: std::io::Error) {
         eprintln!("yeet: {} {error}", tr(key));
         self.summoned_by_drag.set(false);
         self.cancel_pending_hide();
         self.show_notice(tr(key));
-    }
-
-    fn show_notice(self: &Rc<Self>, message: &str) {
-        if !self.shelf_shown.get() {
-            return;
-        }
-        self.reset_notice();
-        self.height_before_notice
-            .set(Some(self.shelf.default_height()));
-        self.notice.set_text(message);
-        self.notice.set_visible(true);
-        let weak = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(Duration::from_secs(4), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.notice_timer.take();
-                ui.reset_notice();
-            }
-        });
-        self.notice_timer.set(Some(timer));
     }
 
     /// Read through OLE: GTK's Win32 clipboard does not see files copied as
@@ -1514,12 +1496,16 @@ fn apply_shelf_opacity(percent: u8) {
 }
 
 fn install_css() {
+    // GTK themes can animate every button property, including font size.
+    // An intermediate toolbar width may already be obsolete when the
+    // compositor grants it. Animate colours and focus, not the layout.
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
         "@define-color yeet_focus mix(@theme_selected_bg_color, @theme_text_color, 0.45);\n\
          .yeet-shelf { border: 1px solid alpha(@theme_selected_bg_color, 0.55); border-radius: 12px; }\n\
          .yeet-shelf .boxed-list, .yeet-shelf scrolledwindow, .yeet-shelf viewport { background: transparent; }\n\
          .yeet-content { min-width: 18em; }\n\
+         .yeet-shelf button { transition-property: color, background-color, border-color, box-shadow, outline; }\n\
          .shelf-items { min-height: 7em; }\n\
          .yeet-content switch:not(:disabled) > slider { background: @theme_fg_color; }\n\
          .yeet-content switch:checked:not(:disabled) > slider { background: @theme_selected_fg_color; }\n\

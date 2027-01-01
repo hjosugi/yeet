@@ -87,9 +87,13 @@ pub(super) fn install(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
     });
     let weak = list.downgrade();
     adjustment.connect_changed(move |adjustment| {
-        layout.set(bounds(adjustment));
+        let (upper, page) = layout.replace(bounds(adjustment));
         if let Some(list) = weak.upgrade()
             && let Some(previous) = visible.replace(visible_rows(&list, adjustment))
+            // Dismissing a notice gives the same rows more space. GTK
+            // already clamps the end. Scrolling a previously clipped
+            // neighbour into view can move Pin or Remove under a click.
+            && (adjustment.upper() != upper || adjustment.page_size() < page)
         {
             keep_row_visible(&list, adjustment, previous);
         }
@@ -260,5 +264,18 @@ fn resizing_rows_keeps_the_visible_focus_but_respects_manual_scrolling() {
     assert_eq!(adjustment.value(), 0.);
     let row = list.row_at_index(203).unwrap();
     assert!(row.is_selected() && !visible(&row));
+
+    // A notice disappears while the user is pointing at the second
+    // selected row. Don't scroll to the clipped top of the first one.
+    let target = list.row_at_index(1).unwrap();
+    target.grab_focus();
+    adjustment.set_value(14.);
+    settle();
+    assert!(visible(&target));
+    let page = adjustment.page_size();
+    window.set_default_height(320);
+    settle();
+    assert!(adjustment.page_size() > page);
+    assert_eq!(adjustment.value(), 14.);
     window.close();
 }

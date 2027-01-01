@@ -518,6 +518,7 @@ impl Ui {
                 eprintln!("yeet: {error:#}");
                 return;
             }
+            ui.before_row_edit();
             // Updating in place preserves the keyboard button and the
             // scroll position, even when hundreds of rows are selected.
             let model = ui.model.borrow();
@@ -531,7 +532,6 @@ impl Ui {
             );
             ui.update_shelf_actions(model.items());
             drop(model);
-            ui.reset_notice();
             if !ui.selected.borrow().contains(&id) {
                 ui.list.unselect_all();
                 ui.list.select_row(Some(&row));

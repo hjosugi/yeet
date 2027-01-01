@@ -140,7 +140,7 @@ impl Ui {
         // typing in the destination. Disarm sent pins as well as removed
         // items, without clearing a newer selection made during the transfer.
         self.selected.borrow_mut().retain(|id| !ids.contains(id));
-        self.rebuild_rows();
+        self.rebuild_rows(false);
         if self.shelf_shown.get() {
             if let Some(index) = self.first_selected_index() {
                 self.focus_row_without_selection(index);
