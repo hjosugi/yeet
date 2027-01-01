@@ -112,7 +112,40 @@ impl Preview {
         }
     }
 
-    fn show_page(&self, page: gtk::Widget, items: &[ShelfItem]) {
+    fn with_source(self: &Rc<Self>, image: &gtk::Picture, source: String) -> gtk::Widget {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        image.set_vexpand(true);
+        content.append(image);
+        let attribution = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        attribution.set_margin_start(8);
+        attribution.set_margin_end(8);
+        attribution.set_margin_bottom(8);
+        let address = gtk::Label::new(Some(&source));
+        address.set_hexpand(true);
+        address.set_selectable(true);
+        super::elide_with_tooltip(&address);
+        attribution.append(&address);
+        let copy = gtk::Button::with_label(tr("copy_source"));
+        let weak = Rc::downgrade(self);
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&source);
+            if let Some(preview) = weak.upgrade() {
+                preview.copied(tr("source_copied"));
+            }
+        });
+        attribution.append(&copy);
+        content.append(&attribution);
+        content.upcast()
+    }
+
+    fn show_page(self: &Rc<Self>, page: gtk::Widget, items: &[ShelfItem]) {
+        let page = if let Some(image) = page.downcast_ref::<gtk::Picture>()
+            && let Some(source) = self.opened.borrow().source_uri.clone()
+        {
+            self.with_source(image, source)
+        } else {
+            page
+        };
         let old = self.content.first_child();
         page.set_vexpand(true);
         self.content.append(&page);
@@ -134,7 +167,7 @@ impl Preview {
         }
     }
 
-    fn step(&self, window: &gtk::Window, forward: bool) {
+    fn step(self: &Rc<Self>, window: &gtk::Window, forward: bool) {
         let Some(ui) = self.ui.upgrade() else { return };
         let model = ui.model.borrow();
         let items = model.items();

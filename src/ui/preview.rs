@@ -157,36 +157,7 @@ fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
     // images this also prevents GTK selecting the address on open.
     image.set_focusable(true);
     image.add_css_class("preview-page");
-    if let Some(source) = item.source_uri.clone() {
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        image.set_vexpand(true);
-        content.append(&image);
-        let attribution = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        attribution.set_margin_start(8);
-        attribution.set_margin_end(8);
-        attribution.set_margin_bottom(8);
-        let address = gtk::Label::new(Some(&source));
-        address.set_hexpand(true);
-        address.set_selectable(true);
-        elide_with_tooltip(&address);
-        attribution.append(&address);
-        let copy = gtk::Button::with_label(tr("copy_source"));
-        copy.connect_clicked(move |button| {
-            button.clipboard().set_text(&source);
-            button.set_label(tr("source_copied"));
-            let weak = button.downgrade();
-            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-                if let Some(button) = weak.upgrade() {
-                    button.set_label(tr("copy_source"));
-                }
-            });
-        });
-        attribution.append(&copy);
-        content.append(&attribution);
-        content.upcast()
-    } else {
-        image.upcast()
-    }
+    image.upcast()
 }
 
 fn picture(path: &Path, label: &str) -> gtk::Picture {
