@@ -170,14 +170,40 @@ pub(super) fn reveal_after_layout(
             return glib::ControlFlow::Continue;
         }
         if still_needed(row, &adjustment) {
-            let bounds = row.allocation();
-            adjustment.clamp_page(
-                f64::from(bounds.y()),
-                f64::from(bounds.y() + bounds.height()),
-            );
+            let (top, bottom) = reveal_bounds(row, adjustment.page_size());
+            adjustment.clamp_page(top, bottom);
         }
         glib::ControlFlow::Break
     });
+}
+
+// After Undo GTK knows the new rows' coordinates only on the next frame.
+// Revealing just the first selected row can leave the rest of the drag
+// offscreen. Keep focus as the anchor for selections taller than the page.
+fn reveal_bounds(row: &gtk::ListBoxRow, page: f64) -> (f64, f64) {
+    let edges = |row: &gtk::ListBoxRow| {
+        let bounds = row.allocation();
+        (
+            f64::from(bounds.y()),
+            f64::from(bounds.y() + bounds.height()),
+        )
+    };
+    let focus = edges(row);
+    if row.is_focus()
+        && row.is_selected()
+        && let Some(list) = row.parent().and_downcast::<gtk::ListBox>()
+    {
+        let mut range = focus;
+        for selected in list.selected_rows() {
+            let (top, bottom) = edges(&selected);
+            range = (range.0.min(top), range.1.max(bottom));
+            if range.1 - range.0 > page {
+                return focus;
+            }
+        }
+        return range;
+    }
+    focus
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -277,5 +303,21 @@ fn resizing_rows_keeps_the_visible_focus_but_respects_manual_scrolling() {
     settle();
     assert!(adjustment.page_size() > page);
     assert_eq!(adjustment.value(), 14.);
+    // Focus a short restored selection at the bottom of a long list.
+    // Also check disjoint ranges and a selection too large for one page.
+    let last = list.row_at_index(205).unwrap();
+    let first = list.row_at_index(203).unwrap();
+    list.unselect_all();
+    list.select_row(Some(&first));
+    list.select_row(Some(&last));
+    first.grab_focus();
+    reveal_after_layout(&first, adjustment.clone(), |row, _| row.is_focus());
+    settle();
+    assert!(visible(&first) && visible(&last));
+    list.select_all();
+    adjustment.set_value(0.);
+    reveal_after_layout(&first, adjustment.clone(), |row, _| row.is_focus());
+    settle();
+    assert!(visible(&first));
     window.close();
 }

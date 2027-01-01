@@ -904,6 +904,10 @@ impl Ui {
             description.push('\n');
             description.push_str(hint);
         }
+        if count > 1 && count < total {
+            description.push('\n');
+            description.push_str(tr("drag_selected_hint"));
+        }
         self.count.set_tooltip_text(Some(&description));
         self.count
             .update_property(&[gtk::accessible::Property::Label(&description)]);
@@ -957,7 +961,11 @@ impl Ui {
             .set_visible_child_name(if show_next { "next" } else { "empty" });
         self.drag_all
             .set_text(&format!("{} ({})", tr("drag_all"), items.len()));
-        let hint = drag_source::drag_hint(items.iter());
+        let hint = format!(
+            "{}\n{}",
+            tr("drag_selected_hint"),
+            drag_source::drag_hint(items.iter())
+        );
         self.drag_all.set_tooltip_text(Some(&hint));
         self.drag_all
             .update_property(&[gtk::accessible::Property::Description(&hint)]);

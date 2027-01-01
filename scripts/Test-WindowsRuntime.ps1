@@ -303,9 +303,12 @@ function Test-ShelfVisible([uint32]$ProcessId) {
     ).Count -gt 0
 }
 
-function Test-WebPPreview([uint32]$ProcessId, [IntPtr]$Shelf, [string]$Name) {
-    # Send Space only to this shelf. The preview gets the filename as its
-    # title after GDK opens the image. A missing loader shows an error dialog.
+function Test-WebPPreview([uint32]$ProcessId, [IntPtr]$Shelf, [string]$File) {
+    # A decoded image names both the source folder and the file. The
+    # inline error page adds a failure prefix, so match the entire title.
+    $Name = [IO.Path]::GetFileName($File)
+    $folder = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($File))
+    $title = "$folder · $Name"
     $space = [IntPtr]::new(0x20)
     if (-not [YeetNativeWindow]::Post($Shelf, 0x0100, $space, [IntPtr]::new(0x00390001)) -or
         -not [YeetNativeWindow]::Post($Shelf, 0x0101, $space, [IntPtr]::new(0xC0390001L))) {
@@ -315,12 +318,12 @@ function Test-WebPPreview([uint32]$ProcessId, [IntPtr]$Shelf, [string]$Name) {
     do {
         Start-Sleep -Milliseconds 100
         $windows = Get-ProcessWindows -ProcessId $ProcessId
-        if ($windows | Where-Object { $_.Visible -and $_.Title -eq $Name }) {
+        if ($windows | Where-Object { $_.Visible -and $_.Title -ceq $title }) {
             Write-Host "Verified the portable WebP preview for $Name."
             return
         }
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "No preview for $Name. Check the WebP loader and its DLLs. Windows found: $($windows.Title -join ', ')"
+    throw "No preview for '$title'. Check the WebP loader and its DLLs. Windows found: $($windows.Title -join ', ')"
 }
 
 function Wait-EdgesReady([System.Diagnostics.Process]$Process, [int]$MonitorCount, [DateTime]$Deadline) {
@@ -525,7 +528,7 @@ try {
     Write-Host "Verified $($edges.Count) topmost, no-activate edge HWND(s) for $monitorCount monitor(s)."
     Write-Host "Verified forwarded hide/show preserves the shelf's native topmost styles."
     Write-Host "Verified the shortcut's WM_HOTKEY hides and shows the shelf."
-    Test-WebPPreview $process.Id $shownShelf.Handle ([IO.Path]::GetFileName($sampleFile))
+    Test-WebPPreview $process.Id $shownShelf.Handle $sampleFile
 
     # One Yeet per session: stop this one before starting the drag-summon instance.
     Stop-Process -Id $process.Id -Force

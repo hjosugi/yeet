@@ -388,6 +388,15 @@ def check_notice_target(home, large=True):
             assert geometry(window) == rect, "click shifted the pin"
         xdo("mousemove", "0", "0")
         if not large:
+            # After Undo the two rows still fit. If only the first one
+            # is visible, the same position pins its neighbour instead.
+            xdo("key", "End", "shift+Up", "Delete", "sleep", "0.4")
+            assert len(json.loads(state.read_bytes())) == len(entries) - 2
+            xdo("key", "ctrl+z", "sleep", "0.5", "key", "ctrl+c")
+            expect_clipboard(f"{url}\n{note.read_text()}".encode())
+            xdo("mousemove", str(x), str(y), "click", "1", "sleep", "0.4")
+            check_pins([])
+            xdo("mousemove", "0", "0")
             xdo("key", "End", "Up", "space")
             opened_window("^Workshop programme$")
             xdo("sleep", "0.3", "key", "ctrl+c")
@@ -397,6 +406,59 @@ def check_notice_target(home, large=True):
             expect_clipboard(f"{url}\n{note.read_text()}".encode())
         assert note.read_text() == "Registration opens at 2 pm."
         assert link.read_text() == f"[InternetShortcut]\nURL={url}\n"
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
+def check_preview_target(home):
+    # At large text sizes the hint wraps but the confirmation fits on
+    # one line. Copying must not move the arrow out from under a click.
+    css = home / "config/gtk-4.0/gtk.css"
+    css.parent.mkdir(parents=True)
+    css.write_text("window { font-size: 26px; }")
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"language": "english", "auto_hide": False}))
+    files = [home / f"edition-{i}.png" for i in range(2)]
+    broken = home / "unreadable.png"
+    broken.write_bytes(b"not an image")
+    icon = Path(__file__).resolve().parents[1] / "assets/icons/yeet-16.png"
+    for path in files:
+        path.write_bytes(icon.read_bytes())
+    app = subprocess.Popen([sys.argv[1], broken, *files], env=app_environment(home))
+    try:
+        opened_window("^Yeet$")
+        xdo("sleep", "0.5", "key", "Home", "space")
+        preview = opened_window(r"edition-1\.png$")
+        xdo("sleep", "0.4")
+        assert xdo("getwindowname", preview) == f"{home.name} · {files[1].name}"
+        rect = geometry(preview)
+        x = str(rect["WIDTH"] - 28)
+        y = str(rect["HEIGHT"] - 54)
+        xdo("mousemove", "--window", preview, x, y)
+        xdo("key", "ctrl+c", "sleep", "0.3")
+        expect_file_clipboard(files[1])
+        xdo("click", "1")
+        wait_for(
+            "copy moved the next-image button",
+            lambda: xdo("getwindowname", preview) == f"{home.name} · {files[0].name}",
+        )
+        xdo("key", "ctrl+c")
+        expect_file_clipboard(files[0])
+        # An inline error still allows browsing. It must not look like
+        # a successfully decoded image to a window switcher or package test.
+        xdo("key", "Right")
+        wait_for(
+            "broken image was reported as a valid preview",
+            lambda: xdo("getwindowname", preview)
+            == f"Could not preview this item — {home.name} · {broken.name}",
+        )
+        xdo("key", "Left")
+        wait_for(
+            "error title persisted on a valid image",
+            lambda: xdo("getwindowname", preview) == f"{home.name} · {files[0].name}",
+        )
     finally:
         app.terminate()
         app.wait(timeout=10)
@@ -844,6 +906,8 @@ def check(home, received):
 if __name__ == "__main__":
     with TemporaryDirectory() as directory, file_manager() as requests:
         check(Path(directory), requests)
+    with TemporaryDirectory() as directory, file_manager():
+        check_preview_target(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_image_with_source(Path(directory))
     with TemporaryDirectory() as directory, file_manager():

@@ -151,6 +151,10 @@ messages! {
     "undo" => ("Undo", "戻す"),
     "undo_previous" => ("Undo earlier", "前の分を戻す"),
     "drag_all" => ("Drag all items", "すべてをドラッグ"),
+    "drag_selected_hint" => (
+        "To send only the selected items, drag a selected row.",
+        "選んだ項目だけを渡すには、選択中の行をドラッグします。",
+    ),
     "tray_tooltip_one" => ("Yeet — {count} item on the shelf", "Yeet — 棚に{count}件"),
     "tray_tooltip_many" => ("Yeet — {count} items on the shelf", "Yeet — 棚に{count}件"),
     "missing_file" => ("The original is no longer here", "元の場所にファイルがありません"),
@@ -168,8 +172,8 @@ messages! {
     "restore_summary" => ("Restored {restored}/{total}", "{total} 件中 {restored} 件復元"),
     "close" => ("Close", "閉じる"),
     "clipboard_empty" => (
-        "No files, text or image to capture",
-        "取り込めるファイル、文章、画像がありません",
+        "Nothing to add from the clipboard",
+        "クリップボードから追加できるものがありません",
     ),
     "restore_missing" => (
         "Within 5 min of removal, undo the move in your file manager and press Ctrl+Z here.",

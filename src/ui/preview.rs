@@ -43,7 +43,7 @@ impl Ui {
             .build();
         let mut truncated = false;
         let page = if is_image(path) {
-            image_page(&item, &title)
+            image_page(&window, &item, &title)
         } else if is_pdf(path) {
             match render_pdf_first_page(path) {
                 Ok(preview) => {
@@ -107,18 +107,16 @@ fn elide_with_tooltip(label: &gtk::Label) {
     });
 }
 
-fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
+fn image_page(window: &gtk::Window, item: &ShelfItem, title: &str) -> gtk::Widget {
     let Ok(texture) = super::image::load(&item.path) else {
         // Leave navigation available even when one revision is broken.
+        window.set_title(Some(&format!("{} — {title}", tr("preview_failed"))));
         let detail = if File::open(&item.path).is_err() {
             tr("preview_unreadable")
         } else {
             tr("preview_image_invalid")
         };
-        let error = gtk::Label::new(Some(&format!(
-            "{}\n{title}\n\n{detail}",
-            tr("preview_failed")
-        )));
+        let error = gtk::Label::new(Some(&format!("{title}\n\n{detail}")));
         error.set_wrap(true);
         error.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         error.set_justify(gtk::Justification::Center);
@@ -127,6 +125,7 @@ fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
         error.add_css_class("preview-page");
         return error.upcast();
     };
+    window.set_title(Some(title));
     let image = gtk::Picture::for_paintable(&texture);
     image.set_content_fit(gtk::ContentFit::ScaleDown);
     image.set_alternative_text(Some(title));

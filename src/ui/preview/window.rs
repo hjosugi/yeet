@@ -20,7 +20,9 @@ struct Preview {
     ui: Weak<Ui>,
     opened: RefCell<ShelfItem>,
     content: gtk::Box,
-    status: gtk::Label,
+    status: gtk::Stack,
+    hint: gtk::Label,
+    confirmation: gtk::Label,
     reset: Cell<Option<glib::SourceId>>,
     previous: gtk::Button,
     next: gtk::Button,
@@ -60,12 +62,14 @@ impl Preview {
         } else {
             "preview_image_hint"
         };
-        self.status.set_text(tr(key));
+        self.hint.set_text(tr(key));
+        self.status.set_visible_child(&self.hint);
     }
 
     fn copied(self: &Rc<Self>, message: &str) {
         self.cancel_reset();
-        self.status.set_text(message);
+        self.confirmation.set_text(message);
+        self.status.set_visible_child(&self.confirmation);
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
             if let Some(preview) = weak.upgrade() {
@@ -175,8 +179,7 @@ impl Preview {
             return;
         }
         let title = rows::preview_title(items, index);
-        let page = image_page(item, &title);
-        window.set_title(Some(&title));
+        let page = image_page(window, item, &title);
         self.opened.replace(item.clone());
         self.show_page(page, items);
         // At the end of a sequence the focused arrow is disabled.
@@ -232,10 +235,14 @@ pub(super) fn present(
         window.set_titlebar(Some(&bar));
     }
     window.set_accessible_role(gtk::AccessibleRole::Dialog);
-    window.update_property(&[
-        gtk::accessible::Property::Label(
+    let announce_title = |window: &gtk::Window| {
+        window.update_property(&[gtk::accessible::Property::Label(
             window.title().as_deref().unwrap_or_else(|| tr("preview")),
-        ),
+        )]);
+    };
+    announce_title(window);
+    window.connect_title_notify(announce_title);
+    window.update_property(&[
         gtk::accessible::Property::Description(tr("preview_help")),
         gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
     ]);
@@ -253,7 +260,9 @@ pub(super) fn present(
         ui: Rc::downgrade(ui),
         opened: RefCell::new(opened),
         content: gtk::Box::new(gtk::Orientation::Vertical, 0),
-        status: gtk::Label::new(None),
+        status: gtk::Stack::new(),
+        hint: gtk::Label::new(None),
+        confirmation: gtk::Label::new(None),
         reset: Cell::new(None),
         previous: gtk::Button::from_icon_name("go-previous-symbolic"),
         next: gtk::Button::from_icon_name("go-next-symbolic"),
@@ -302,10 +311,16 @@ impl Preview {
         footer.set_margin_end(8);
         footer.set_margin_top(8);
         footer.set_margin_bottom(8);
+        // The hint may wrap onto two lines at large text sizes. A
+        // homogeneous stack keeps the picture and both arrows still
+        // during the shorter confirmation and when the hint returns.
         self.status.set_hexpand(true);
-        self.status.set_wrap(true);
-        self.status.set_justify(gtk::Justification::Center);
-        self.status.set_accessible_role(gtk::AccessibleRole::Status);
+        for label in [&self.hint, &self.confirmation] {
+            label.set_wrap(true);
+            label.set_justify(gtk::Justification::Center);
+            label.set_accessible_role(gtk::AccessibleRole::Status);
+            self.status.add_child(label);
+        }
         footer.append(&self.previous);
         footer.append(&self.status);
         footer.append(&self.next);
