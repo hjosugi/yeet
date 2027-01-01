@@ -29,13 +29,42 @@ struct Preview {
 }
 
 impl Preview {
+    fn new(ui: Weak<Ui>, opened: ShelfItem) -> Rc<Self> {
+        Rc::new(Self {
+            ui,
+            opened: RefCell::new(opened),
+            content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            status: gtk::Stack::new(),
+            hint: gtk::Label::new(None),
+            confirmation: gtk::Label::new(None),
+            reset: Cell::new(None),
+            previous: gtk::Button::from_icon_name("go-previous-symbolic"),
+            next: gtk::Button::from_icon_name("go-next-symbolic"),
+        })
+    }
+
+    fn track_passage(self: &Rc<Self>, view: &gtk::TextView) {
+        let weak = Rc::downgrade(self);
+        // A selection can change without toggling has-selection. Never
+        // leave "Selection copied" underneath an uncopied extension.
+        view.buffer().connect_mark_set(move |buffer, _, mark| {
+            if (mark == &buffer.get_insert() || mark == &buffer.selection_bound())
+                && let Some(preview) = weak.upgrade()
+            {
+                preview.show_hint();
+            }
+        });
+    }
+
     fn selection(&self) -> Option<Selection> {
         let focus = self.content.root()?.focus()?;
         if let Some(view) = focus.downcast_ref::<gtk::TextView>() {
+            // During mark-set the marks already moved, but GTK may still
+            // report the previous value of the has-selection property.
             return view
                 .buffer()
-                .has_selection()
-                .then(|| Selection::Passage(view.clone()));
+                .selection_bounds()
+                .map(|_| Selection::Passage(view.clone()));
         }
         let address = focus.downcast::<gtk::Label>().ok()?;
         address.selection_bounds()?;
@@ -256,17 +285,7 @@ pub(super) fn present(
         }
         glib::Propagation::Proceed
     });
-    let preview = Rc::new(Preview {
-        ui: Rc::downgrade(ui),
-        opened: RefCell::new(opened),
-        content: gtk::Box::new(gtk::Orientation::Vertical, 0),
-        status: gtk::Stack::new(),
-        hint: gtk::Label::new(None),
-        confirmation: gtk::Label::new(None),
-        reset: Cell::new(None),
-        previous: gtk::Button::from_icon_name("go-previous-symbolic"),
-        next: gtk::Button::from_icon_name("go-next-symbolic"),
-    });
+    let preview = Preview::new(Rc::downgrade(ui), opened);
     let footer = preview.footer(window);
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
     layout.append(&preview.content);
@@ -286,16 +305,7 @@ pub(super) fn present(
         .and_then(|scroll| scroll.child())
         .and_downcast::<gtk::TextView>()
     {
-        let weak = Rc::downgrade(&preview);
-        // A selection can change without toggling has-selection. Never
-        // leave "Selection copied" underneath an uncopied extension.
-        view.buffer().connect_mark_set(move |buffer, _, mark| {
-            if (mark == &buffer.get_insert() || mark == &buffer.selection_bound())
-                && let Some(preview) = weak.upgrade()
-            {
-                preview.show_hint();
-            }
-        });
+        preview.track_passage(&view);
     }
     preview.show_page(page, ui.model.borrow().items());
     window.set_child(Some(&layout));
@@ -369,6 +379,45 @@ impl Preview {
         });
         window.add_controller(keys);
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "run by CI on a private Xvfb display"]
+fn the_first_selection_and_each_change_update_the_copy_hint() {
+    assert_eq!(std::env::var("YEET_XVFB").as_deref(), Ok("1"));
+    gtk::init().unwrap();
+    let item = serde_json::from_value(serde_json::json!({"path": "notes.txt"})).unwrap();
+    let preview = Preview::new(Weak::new(), item);
+    let window = gtk::Window::new();
+    let view = gtk::TextView::new();
+    let buffer = view.buffer();
+    buffer.set_text("日程\n午後2時30分");
+    buffer.place_cursor(&buffer.start_iter());
+    preview.content.append(&view);
+    preview.content.append(&preview.footer(&window));
+    window.set_child(Some(&preview.content));
+    preview.track_passage(&view);
+    window.present();
+    view.grab_focus();
+    preview.show_hint();
+    let check = |key: &str| {
+        assert!(preview.hint.is_child_visible());
+        assert_eq!(preview.hint.text(), tr(key));
+    };
+    check("preview_path_hint");
+    // Shift+End moves just the insertion mark. There may be no second
+    // mark-set signal before the user decides whether to copy.
+    let cursor = buffer.get_insert();
+    buffer.move_mark(&cursor, &buffer.iter_at_offset(2));
+    check("preview_selection_hint");
+    preview.copied(tr("selection_copied"));
+    assert!(preview.confirmation.is_child_visible());
+    buffer.move_mark(&cursor, &buffer.iter_at_offset(1));
+    check("preview_selection_hint");
+    buffer.move_mark(&cursor, &buffer.start_iter());
+    check("preview_path_hint");
+    window.close();
 }
 
 #[test]

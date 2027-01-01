@@ -781,6 +781,16 @@ def check_image_with_source(home):
         app.wait(timeout=10)
 
 
+def check_local_copy_menu(path):
+    # Copy file/folder offers both the URI and the path, just like Ctrl+C.
+    # Copy path only must replace the offer even though the text is identical.
+    xdo("key", "Home", "shift+F10", "sleep", "0.3", "key", "Down", "Down", "Return")
+    expect_file_clipboard(path)
+    xdo("key", "shift+F10", "sleep", "0.3", "key", "Down", "Down", "Down", "Return")
+    wait_for("Copy path still offers a file", lambda: not clipboard("text/uri-list"))
+    expect_clipboard(bytes(path))
+
+
 def check_folder(home):
     # Record what a file manager needs to bring the folder to the front
     # on X11. Keep the desktop entry and association in this test home.
@@ -802,7 +812,9 @@ def check_folder(home):
     app = subprocess.Popen([sys.argv[1], folder], env=app_environment(home))
     try:
         opened_window("^Yeet$")
-        xdo("sleep", "0.4", "key", "Home", "space")
+        xdo("sleep", "0.4")
+        check_local_copy_menu(folder)
+        xdo("key", "Home", "space")
         request = home / "request"
         wait_for("folder did not open", lambda: request.exists() and request.stat().st_size)
         path, startup_id = request.read_text().splitlines()
@@ -895,6 +907,9 @@ def check(home, received):
         renamed.rename(files[1])
         wait_for("shelf lost order or identity", lambda: state.read_bytes() == before)
         close_preview(window)
+        xdo("key", "End", "ctrl+c")
+        expect_file_clipboard(note)
+        check_local_copy_menu(files[1])
         xdo("key", "Home", "shift+F10", "sleep", "0.4", "key", "Down", "Return")
         wait_for("Reveal did not request ShowItems", lambda: received)
         assert received == [[files[1].as_uri()]], received

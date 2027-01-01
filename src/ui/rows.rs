@@ -739,7 +739,11 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
             });
             action(reveal).connect_clicked(move |_| owner.reveal_path(&item));
             let copy = action(if !row.managed {
-                tr("copy_path")
+                tr(if row.path.is_dir() {
+                    "copy_folder"
+                } else {
+                    "copy_file"
+                })
             } else if let Some(text) = text_copy(std::iter::once(&row)) {
                 text.action
             } else if row.mime_type.as_deref() == Some("image/png") {
@@ -748,6 +752,22 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                 tr("copy_content")
             });
             copy.set_sensitive(exists);
+            let owner = ui.clone();
+            copy.connect_clicked(move |_| owner.copy_selected());
+            if !row.managed {
+                let path = action(tr("copy_path"));
+                path.set_sensitive(exists);
+                let owner = ui.clone();
+                let item = row.clone();
+                path.connect_clicked(move |button| {
+                    if item.is_available() {
+                        button.clipboard().set_text(&item.path.to_string_lossy());
+                        owner.show_copy_result(tr("path_copied"));
+                    } else {
+                        owner.report_missing(&item.path);
+                    }
+                });
+            }
             if row.shortcut_uri().is_none()
                 && let Some(source) = row.source_uri.clone()
             {
@@ -761,17 +781,6 @@ fn attach_context_menu(row: &gtk::ListBoxRow, widget: &gtk::Box, ui: &Rc<Ui>, id
                     }
                 });
             }
-            let owner = ui.clone();
-            copy.connect_clicked(move |_| {
-                if row.managed {
-                    owner.copy_selected();
-                } else if !row.is_available() {
-                    owner.report_missing(&row.path);
-                } else if let Some(display) = gdk::Display::default() {
-                    display.clipboard().set_text(&row.path.to_string_lossy());
-                    owner.show_copy_result(tr("path_copied"));
-                }
-            });
             action(tr("remove_item")).connect_clicked(move |_| ui.remove_item(id));
         }
         popover.set_child(Some(&menu));
