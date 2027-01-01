@@ -145,6 +145,11 @@ impl Preview {
         window.set_title(Some(&title));
         self.opened.replace(item.clone());
         self.show_page(page, items);
+        // At the end of a sequence the focused arrow is disabled.
+        // Repeated Enter must not start moving in the opposite direction.
+        if gtk::prelude::GtkWindowExt::focus(window).is_none() {
+            self.content.child_focus(gtk::DirectionType::TabForward);
+        }
         let selected = ui.selected.borrow().contains(&item.id);
         drop(model);
         if selected {

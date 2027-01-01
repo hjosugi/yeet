@@ -123,6 +123,23 @@ def check_readded_pin(home, state, file):
     xdo("mousemove", "--window", window, "325", "74", "click", "1")
     wait_for("could not pin the first row", lambda: rows()[0]["pinned"])
     pinned = rows()
+    # Toggling by keyboard must leave focus on that exact button, so a
+    # second Space reverses the action instead of opening the preview.
+    xdo("key", "ctrl+a", "Home", "Tab", "Tab")
+    # Block only the atomic write in this private home. A failed edit
+    # must leave the pin and button ready for the same action again.
+    blocked = state.with_suffix(".json.tmp")
+    blocked.mkdir()
+    try:
+        xdo("key", "space", "sleep", "0.4")
+        assert rows() == pinned, "failed unpin changed the saved shelf"
+    finally:
+        blocked.rmdir()
+    xdo("key", "space")
+    wait_for("could not unpin by keyboard", lambda: not rows()[0]["pinned"])
+    xdo("key", "space")
+    wait_for("Space left the pin button", lambda: rows() == pinned)
+    xdo("key", "ctrl+a")
     # Tab to Remove, then return to the list. Space should preview the
     # pinned revision, even if the pointer never moved to a different row.
     for action in [
@@ -393,6 +410,14 @@ def check(home, received):
         opened_window(r"v3\.webp$")
         xdo("key", "Left", "ctrl+c")
         expect_clipboard(bytes(files[1]))
+        # Tab from the picture to Next. At the end, Enter should neither
+        # reverse the direction nor close the preview.
+        xdo("key", "Tab", "Return", "sleep", "0.4")
+        opened_window(r"v2\.jpg$")
+        xdo("key", "Return", "sleep", "0.4", "key", "ctrl+c")
+        expect_clipboard(bytes(files[0]))
+        xdo("key", "Left")
+        opened_window(r"v3\.webp$")
         # The file manager can rename the open revision while the
         # preview is on screen. Its path must follow the same shelf ID.
         renamed = home / "配布用 v3.webp"

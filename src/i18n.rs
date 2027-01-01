@@ -186,6 +186,14 @@ messages! {
     "settings" => ("Settings", "設定"),
     "pin_item" => ("Pin to keep on the shelf after dragging", "ピン留めして、渡した後も棚に残す"),
     "unpin_item" => ("Unpin item", "ピン留めを解除"),
+    "pin_failed" => (
+        "Couldn’t save the pin change. Try again.",
+        "ピン留めの変更を保存できませんでした。もう一度お試しください。",
+    ),
+    "unpin_result" => (
+        "The item will leave the shelf the next time you drag it out successfully.",
+        "次にドラッグで渡すと、この項目は棚から外れます。",
+    ),
     "pin_reference" => (
         "Keep the original. Pinning does not save a copy.",
         "コピーは作りません。原本を残してください。",
@@ -256,8 +264,8 @@ messages! {
         "オンにすると今の項目と保存済みの項目をまとめて保存します。オフのまま終了すると、一時棚のピン留めも消えます。",
     ),
     "temporary_shelf" => (
-        "Temporary shelf. To keep these items, turn on Restore shelf at launch in Settings before quitting.",
-        "一時棚です。項目を残すには終了前に設定で「起動時に棚を復元」をオンにしてください。",
+        "To save items before you quit, enable “Restore shelf at launch”.",
+        "一時棚を残すには、終了前に設定で「起動時に棚を復元」をオンに。",
     ),
     "restore_failed" => (
         "Couldn’t change the restore setting. Try again.",

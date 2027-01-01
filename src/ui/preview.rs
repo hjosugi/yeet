@@ -132,16 +132,19 @@ fn image_page(item: &ShelfItem, title: &str) -> gtk::Widget {
         error.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         error.set_justify(gtk::Justification::Center);
         error.set_max_width_chars(44);
+        error.set_focusable(true);
+        error.add_css_class("preview-page");
         return error.upcast();
     };
     let image = gtk::Picture::for_paintable(&texture);
     image.set_content_fit(gtk::ContentFit::ScaleDown);
     image.set_alternative_text(Some(title));
+    // Keep a focus target when an arrow becomes unavailable. On web
+    // images this also prevents GTK selecting the address on open.
+    image.set_focusable(true);
+    image.add_css_class("preview-page");
     if let Some(source) = item.source_uri.clone() {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        // GTK otherwise focuses and selects the address on open. A plain
-        // Ctrl+C must copy the picture until the reader selects text.
-        image.set_focusable(true);
         image.set_vexpand(true);
         content.append(&image);
         let attribution = gtk::Box::new(gtk::Orientation::Horizontal, 8);

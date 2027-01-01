@@ -85,7 +85,9 @@ fn pin_hint(item: &ShelfItem, temporary: bool) -> String {
     });
     let mut lines = vec![
         action,
-        tr(if temporary {
+        tr(if item.pinned {
+            "unpin_result"
+        } else if temporary {
             "pin_temporary"
         } else {
             "pin_saved"
@@ -109,11 +111,40 @@ fn pin_hints_distinguish_originals_from_shelf_copies_and_temporary_pins() {
                 let text = pin_hint(&item, temporary);
                 assert!(text.starts_with(tr(if pinned { "unpin_item" } else { "pin_item" })));
                 assert_eq!(text.contains(tr("pin_reference")), !managed);
-                assert_eq!(text.contains(tr("pin_temporary")), temporary);
-                assert_eq!(text.contains(tr("pin_saved")), !temporary);
+                assert_eq!(text.contains(tr("unpin_result")), pinned);
+                assert_eq!(text.contains(tr("pin_temporary")), !pinned && temporary);
+                assert_eq!(text.contains(tr("pin_saved")), !pinned && !temporary);
             }
         }
     }
+}
+
+fn action_button(icon: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.add_css_class("row-action");
+    button
+}
+
+fn update_pin(
+    row: &gtk::ListBoxRow,
+    actions: &gtk::Box,
+    pin: &gtk::Button,
+    title: &str,
+    item: &ShelfItem,
+    temporary: bool,
+) {
+    let name = if item.pinned {
+        pin.add_css_class("pinned");
+        actions.add_css_class("has-pin");
+        tr("item_pinned").replace("{name}", title)
+    } else {
+        pin.remove_css_class("pinned");
+        actions.remove_css_class("has-pin");
+        title.to_owned()
+    };
+    row.update_property(&[gtk::accessible::Property::Label(&name)]);
+    set_button_accessibility(pin, &pin_hint(item, temporary), "");
 }
 
 impl Ui {
@@ -197,14 +228,6 @@ impl Ui {
                 other.id == id || (include_selection && selected.contains(&other.id))
             }))
         });
-        let pin = self.row_button(
-            "view-pin-symbolic",
-            pin_hint(item, self.model.borrow().is_temporary()),
-            "",
-        );
-        if item.pinned {
-            pin.add_css_class("pinned");
-        }
         let can_preview = is_text(&item.path) || is_pdf(&item.path) || is_image(&item.path);
         let preview = if can_preview {
             self.row_button("view-reveal-symbolic", tr("preview_item"), "Space Enter")
@@ -218,11 +241,9 @@ impl Ui {
         actions.add_css_class("row-actions");
         actions.set_accessible_role(gtk::AccessibleRole::Group);
         actions.update_property(&[gtk::accessible::Property::Label(tr("item_actions"))]);
+        let pin = self.pin_button(&row, &actions, item, title.clone());
         for button in [&preview, &pin, &remove] {
             actions.append(button);
-        }
-        if item.pinned {
-            actions.add_css_class("has-pin");
         }
         if self.settings.borrow().reduced_motion {
             actions.add_css_class("no-motion");
@@ -233,7 +254,6 @@ impl Ui {
         row.set_child(Some(&content));
         // Also check on interaction for filesystems without notifications.
         let update_name = {
-            let title = title.clone();
             // At large font sizes, prefer wrapping before a short file
             // extension to splitting the letters of the extension itself.
             // Keep the path, tooltip and accessible name unchanged.
@@ -277,15 +297,9 @@ impl Ui {
             });
         }
         attach_row_action_reveal(&row, &actions, update_name);
-        let accessible_name = if item.pinned {
-            tr("item_pinned").replace("{name}", &title)
-        } else {
-            title
-        };
         let accessible_description =
             format!("{tooltip}\n{}\n{}", tr("row_help"), tr("drag_result"));
         row.update_property(&[
-            gtk::accessible::Property::Label(&accessible_name),
             gtk::accessible::Property::Description(&accessible_description),
             gtk::accessible::Property::KeyShortcuts("Space Enter Ctrl+C Delete Shift+F10"),
         ]);
@@ -307,29 +321,79 @@ impl Ui {
         }
         {
             let ui = self.clone();
-            pin.connect_clicked(move |_| {
-                let Some(index) = ui.item_index(id) else {
-                    return;
-                };
-                if let Err(error) = ui.model.borrow_mut().toggle_pinned(index) {
-                    eprintln!("yeet: {error:#}");
-                    return;
-                }
-                // Copy should act on this revision. Preserve a group only
-                // when the user pinned a member of the group.
-                if !ui.selected.borrow().contains(&id) {
-                    *ui.selected.borrow_mut() = HashSet::from([id]);
-                }
-                ui.refresh_at(super::scroll::Position::capture(&ui.list, index));
-            });
-        }
-        {
-            let ui = self.clone();
             remove.connect_clicked(move |_| ui.remove_item(id));
         }
         attach_context_menu(&row, &content, self, item.id);
         add_drag_source(&content, self, Some(item.id));
         row
+    }
+
+    fn pin_button(
+        self: &Rc<Self>,
+        row: &gtk::ListBoxRow,
+        actions: &gtk::Box,
+        item: &ShelfItem,
+        title: String,
+    ) -> gtk::Button {
+        let id = item.id;
+        let pin = action_button("view-pin-symbolic");
+        pin.set_focus_on_click(false);
+        self.row_tooltip(&pin, move |ui| {
+            let model = ui.model.borrow();
+            model
+                .items()
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| pin_hint(item, model.is_temporary()))
+                .unwrap_or_default()
+        });
+        update_pin(
+            row,
+            actions,
+            &pin,
+            &title,
+            item,
+            self.model.borrow().is_temporary(),
+        );
+        let ui = self.clone();
+        let row = row.downgrade();
+        let actions = actions.downgrade();
+        pin.connect_clicked(move |pin| {
+            let (Some(row), Some(actions)) = (row.upgrade(), actions.upgrade()) else {
+                return;
+            };
+            let Some(index) = ui.item_index(id) else {
+                return;
+            };
+            let change = ui.model.borrow_mut().toggle_pinned(index);
+            if let Err(error) = change {
+                ui.show_notice(tr("pin_failed"));
+                eprintln!("yeet: {error:#}");
+                return;
+            }
+            // Updating in place preserves the keyboard button and the
+            // scroll position, even when hundreds of rows are selected.
+            let model = ui.model.borrow();
+            update_pin(
+                &row,
+                &actions,
+                pin,
+                &title,
+                &model.items()[index],
+                model.is_temporary(),
+            );
+            ui.update_shelf_actions(model.items());
+            drop(model);
+            ui.reset_notice();
+            if !ui.selected.borrow().contains(&id) {
+                ui.list.unselect_all();
+                ui.list.select_row(Some(&row));
+            }
+            if !pin.is_focus() {
+                row.grab_focus();
+            }
+        });
+        pin
     }
 
     fn row_tooltip(
@@ -363,9 +427,7 @@ impl Ui {
         label: impl Into<String>,
         shortcut: &str,
     ) -> gtk::Button {
-        let button = gtk::Button::from_icon_name(icon);
-        button.add_css_class("flat");
-        button.add_css_class("row-action");
+        let button = action_button(icon);
         let label = label.into();
         set_button_accessibility(&button, &label, shortcut);
         self.row_tooltip(&button, move |_| label.clone());

@@ -50,7 +50,7 @@ thread_local! {
 }
 
 const SHELF_HEIGHT: i32 = 360;
-// Two normal rows, or one two-line name at double text scale.
+// Keep two rows of controls visible even with small system fonts.
 const MIN_LIST_HEIGHT: i32 = 104;
 
 pub struct Ui {
@@ -64,7 +64,6 @@ pub struct Ui {
     suppress_row_hints: Cell<bool>,
     list: gtk::ListBox,
     count: gtk::Label,
-    header: gtk::Box,
     footer: gtk::Box,
     move_handle: gtk::WindowHandle,
     drag_all: gtk::Label,
@@ -175,7 +174,6 @@ impl Ui {
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.add_css_class("shelf-header");
-        header.set_accessible_role(gtk::AccessibleRole::Banner);
         // Keep the move grip separate from the stack drag target.
         let grip = gtk::Image::from_icon_name("list-drag-handle-symbolic");
         grip.set_pixel_size(12);
@@ -262,6 +260,9 @@ impl Ui {
             .child(&viewport)
             .build();
         scroll::install(&list, &scroll.vadjustment());
+        // With large text, reserve room for two wrapped names as well
+        // as the temporary shelf notice. The row height follows the font.
+        scroll.add_css_class("shelf-items");
         outer.append(&scroll);
 
         let missing_notice = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -358,7 +359,6 @@ impl Ui {
             suppress_row_hints: Cell::new(false),
             list,
             count,
-            header,
             footer,
             move_handle,
             drag_all,
@@ -862,7 +862,7 @@ impl Ui {
             );
             (selected.len(), model.items().len())
         };
-        let description = if count == 0 || total == 1 {
+        let description = if count == 0 {
             yeet::i18n::shelf_count(total)
         } else {
             tr("selection_count")
@@ -872,7 +872,7 @@ impl Ui {
         self.count.set_tooltip_text(Some(&description));
         self.count
             .update_property(&[gtk::accessible::Property::Label(&description)]);
-        self.count.set_text(&if count == 0 || total == 1 {
+        self.count.set_text(&if count == 0 {
             total.to_string()
         } else {
             // The header already shows the total. A fraction here looks
@@ -1378,8 +1378,6 @@ impl Ui {
     }
 
     fn apply_language(&self) {
-        self.header
-            .update_property(&[gtk::accessible::Property::Label(tr("drag_all"))]);
         self.footer
             .update_property(&[gtk::accessible::Property::Label(tr("shelf_actions"))]);
         self.move_handle
@@ -1510,6 +1508,10 @@ impl Ui {
     }
 
     fn show_settings(self: &Rc<Self>) {
+        self.present_settings(false);
+    }
+
+    fn present_settings(self: &Rc<Self>, focus_language: bool) {
         self.cancel_pending_hide();
         let window = gtk::Window::builder()
             .title(tr("settings_title"))
@@ -1853,7 +1855,7 @@ impl Ui {
         }
         {
             let ui = self.clone();
-            let window = window.clone();
+            let window = window.downgrade();
             language.connect_selected_notify(move |dropdown| {
                 let value = match dropdown.selected() {
                     1 => Language::English,
@@ -1868,12 +1870,25 @@ impl Ui {
                 ui.save_settings();
                 ui.apply_language();
                 ui.refresh();
-                window.close();
-                ui.show_settings();
+                if let Some(window) = window.upgrade() {
+                    window.close();
+                    ui.present_settings(true);
+                }
             });
         }
         close_on_escape(&window);
         window.present();
+        // The translated controls can have different heights. Follow
+        // the selector itself instead of reusing an old scroll offset.
+        if focus_language {
+            language.add_tick_callback(|language, _| {
+                if language.height() == 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                language.grab_focus();
+                glib::ControlFlow::Break
+            });
+        }
     }
 
     fn describe_restore(&self, switch: &gtk::Switch, detail: &gtk::Stack) {
@@ -2150,6 +2165,9 @@ fn install_keyboard(ui: &Rc<Ui>) {
     navigation.set_propagation_phase(gtk::PropagationPhase::Capture);
     let owner = ui.clone();
     navigation.connect_key_pressed(move |_, key, _, modifiers| {
+        // A stationary pointer over another row should not cover the
+        // keyboard selection. Real pointer movement enables hints again.
+        owner.suppress_row_hints.set(true);
         if !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
             && let Some(KeyboardAction::Navigate(target)) = keyboard_action(key, modifiers)
             && gtk::prelude::GtkWindowExt::focus(&owner.shelf)
@@ -2343,9 +2361,11 @@ fn apply_shelf_opacity(percent: u8) {
 fn install_css() {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(
-        ".yeet-shelf { border: 1px solid alpha(@theme_selected_bg_color, 0.55); border-radius: 12px; }\n\
+        "@define-color yeet_focus mix(@theme_selected_bg_color, @theme_text_color, 0.45);\n\
+         .yeet-shelf { border: 1px solid alpha(@theme_selected_bg_color, 0.55); border-radius: 12px; }\n\
          .yeet-shelf .boxed-list, .yeet-shelf scrolledwindow, .yeet-shelf viewport { background: transparent; }\n\
          .yeet-content { min-width: 18em; }\n\
+         .shelf-items { min-height: 7em; }\n\
          .yeet-content switch:not(:disabled) > slider { background: @theme_fg_color; }\n\
          .yeet-content switch:checked:not(:disabled) > slider { background: @theme_selected_fg_color; }\n\
          .yeet-shelf.shelf-dormant { background: transparent; border-color: transparent; }\n\
@@ -2368,8 +2388,9 @@ fn install_css() {
          .row-action.pinned, .boxed-list row:selected .row-action.pinned { background: @theme_fg_color; color: @theme_bg_color; border-radius: 50%; }\n\
          .stack-handle, .context-action { min-height: 34px; }\n\
          .context-action { padding: 6px 10px; color: @theme_fg_color; }\n\
-         .boxed-list row:selected { background: mix(@theme_base_color, @theme_selected_bg_color, 0.24); color: @theme_text_color; box-shadow: inset 3px 0 @theme_selected_bg_color; }\n\
-         .boxed-list row:focus-visible, button:focus-visible, switch:focus-visible, spinbutton:focus-visible, dropdown:focus-visible { outline: 3px solid @theme_selected_bg_color; outline-offset: -3px; }\n\
+         .boxed-list row:selected { background: mix(@theme_base_color, @theme_selected_bg_color, 0.24); color: @theme_text_color; box-shadow: inset 4px 0 @yeet_focus; }\n\
+         .boxed-list row:focus-visible, button:focus-visible, switch:focus-visible, spinbutton:focus-visible, dropdown:focus-visible, .preview-page:focus-visible { outline: 3px solid @yeet_focus; outline-offset: -3px; }\n\
+         .row-action.pinned:focus-visible { outline-color: @theme_bg_color; }\n\
 ",
     );
     if let Some(display) = gdk::Display::default() {
