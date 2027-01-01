@@ -85,6 +85,11 @@ impl Ui {
     pub(super) fn focus_selection(&self) {
         if let Some(index) = self.first_selected_index() {
             self.focus_row_without_selection(index);
+        } else if self.missing_notice.get_visible() && !self.model.borrow().is_empty() {
+            // An external deletion is not a request to select a neighbour.
+            // Copy, Delete and Space also act on a focused, unselected row,
+            // so keep focus on the list until the user chooses another item.
+            self.list.grab_focus();
         } else {
             self.focus_row(0, false);
         }
@@ -257,11 +262,12 @@ fn install_navigation(ui: &Rc<Ui>) {
         {
             return tab_back_in_row(&owner);
         }
-        // GtkListBox only collapses a multi-selection when focus actually
-        // moves. Home on the first row would leave Delete armed for every row.
+        // GtkListBox can swallow the first arrow when only the list has
+        // focus. It also only collapses a multi-selection when focus moves.
+        // Home on the first row would leave Delete armed for every row.
         if !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
             && let Some(KeyboardAction::Navigate(target)) = keyboard_action(key, modifiers)
-            && focus.is::<gtk::ListBoxRow>()
+            && (focus.is::<gtk::ListBoxRow>() || focus.is::<gtk::ListBox>())
         {
             owner.navigate_items(target, false);
             return glib::Propagation::Stop;

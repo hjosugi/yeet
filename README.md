@@ -45,9 +45,10 @@ same drive. Hold Ctrl to copy. A selection with any pinned item always copies.
 
 **Keep the originals.** The shelf points to your files and folders, even
 when pinned. While running, Yeet follows renames and moves it can identify.
-If you trash a file, its row leaves the shelf. Within five minutes, put it
-back in its original location and click **Restore to shelf** to recover the
-row and its pin. Text and images dropped as snippets have their own stored content.
+If you trash a file, its row leaves the shelf. Only the other rows you
+selected stay selected. Put the original back within five minutes and
+press **Ctrl+Z** on the shelf to restore the row and its pin.
+Text and images dropped as snippets have their own stored content.
 
 Removed something by mistake, or cancelled a conflict dialog in Files?
 Click **Undo** on the shelf. If it hid, click the screen edge or run `yeet --toggle` and

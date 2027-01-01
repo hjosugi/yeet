@@ -475,6 +475,67 @@ def check_preview_target(home):
         app.wait(timeout=10)
 
 
+def check_missing_selection(home):
+    # Losing the selected original in another app must not redirect the
+    # next shortcut to an unrelated row, even after reopening the shelf.
+    trash = home / "data/Trash/files"
+    trash.mkdir(parents=True)
+    paths = [home / name for name in ("notes.txt", "予告.txt", "時刻表.txt")]
+    for path in paths:
+        path.write_text(path.name)
+    marker, neighbour, selected = paths
+    away = trash / selected.name
+    state = home / "data/yeet/shelf.json"
+    app = subprocess.Popen([sys.argv[1], *paths], env=app_environment(home))
+    try:
+        opened_window("^Yeet$")
+        xdo("sleep", "0.5", "key", "End", "ctrl+c")
+        expect_file_clipboard(marker)
+        before = json.loads(state.read_bytes())
+        remaining = before[1:]
+        assert [row["path"] for row in before] == list(map(str, reversed(paths)))
+
+        def check_disarmed():
+            xdo("key", "ctrl+c", "sleep", "0.3")
+            assert clipboard() == bytes(marker), "Ctrl+C copied the neighbour of a missing file"
+            windows = xdo("search", "--onlyvisible", "--pid", str(app.pid))
+            for key in ("space", "Return"):
+                xdo("key", key, "sleep", "0.3")
+                assert xdo("search", "--onlyvisible", "--pid", str(app.pid)) == windows, (
+                    f"{key} opened an unrelated file"
+                )
+            xdo("key", "Delete", "sleep", "0.3")
+            assert json.loads(state.read_bytes()) == remaining, "Delete removed the neighbour"
+
+        xdo("key", "Home")
+        selected.rename(away)
+        wait_for("missing original still listed", lambda: json.loads(state.read_bytes()) == remaining)
+        check_disarmed()
+        xdo("key", "Escape", "sleep", "0.4")
+        toggle(home)
+        opened_window("^Yeet$")
+        xdo("sleep", "0.4")
+        check_disarmed()
+        xdo("key", "Down", "ctrl+c")
+        expect_file_clipboard(neighbour)
+        away.rename(selected)
+        xdo("key", "ctrl+z")
+        wait_for("original selection not restored", lambda: json.loads(state.read_bytes()) == before)
+        xdo("key", "ctrl+c")
+        expect_file_clipboard(selected)
+
+        # Preserve other rows the user actually selected.
+        xdo("key", "End", "shift+Up")
+        neighbour.unlink()
+        wait_for("missing row retained", lambda: len(json.loads(state.read_bytes())) == 2)
+        xdo("key", "ctrl+c")
+        expect_file_clipboard(marker)
+        assert marker.read_text() == marker.name and selected.read_text() == selected.name
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
 def check_saved_position(home):
     # Simulate returning from a wider display. Merely showing the shelf
     # should keep the position chosen on that display.
@@ -944,6 +1005,8 @@ if __name__ == "__main__":
         check_temporary_undo(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_folder(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_missing_selection(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_saved_position(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
