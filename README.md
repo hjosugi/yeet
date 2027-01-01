@@ -13,7 +13,9 @@ Use **←** and **→** to compare pictures in shelf order.
 In the preview, **Ctrl+C** copies just that item, even if several rows
 are selected on the shelf. A file pastes as its path in a text editor.
 For a picture captured from the web, **Ctrl+C** copies the image.
-If you select text, it copies the selection.
+Select a passage with the mouse or **Shift+Arrow** to copy only that text.
+For long documents the preview shows the first 256 KiB. Clear the selection
+to copy the original file or the full saved snippet.
 Press **Esc** to return to the displayed row. You can preview WebP on
 Windows and Linux, including the Nix and AppImage builds.
 

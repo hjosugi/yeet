@@ -12,7 +12,7 @@ use uuid::Uuid;
 use yeet::i18n::tr;
 use yeet::model::ShelfItem;
 
-fn has_selected_text(widget: gtk::Widget) -> bool {
+fn has_selected_text(widget: &gtk::Widget) -> bool {
     widget
         .downcast_ref::<gtk::TextView>()
         .is_some_and(|view| view.buffer().has_selection())
@@ -34,18 +34,45 @@ struct Preview {
 }
 
 impl Preview {
-    fn show_hint(&self) {
+    fn cancel_reset(&self) {
         if let Some(timer) = self.reset.take() {
             timer.remove();
         }
+    }
+
+    fn show_hint(&self) {
+        self.cancel_reset();
         let item = self.opened.borrow();
-        self.status.set_text(tr(if !item.managed {
-            "preview_path_hint"
-        } else if drag_source::offers_text(&item) {
-            "preview_text_hint"
-        } else {
-            "preview_image_hint"
-        }));
+        let focus = self.content.root().and_then(|root| root.focus());
+        self.status.set_text(tr(
+            if focus
+                .as_ref()
+                .is_some_and(|widget| widget.is::<gtk::TextView>() && has_selected_text(widget))
+            {
+                "preview_selection_hint"
+            } else if !item.managed {
+                "preview_path_hint"
+            } else if drag_source::offers_text(&item) {
+                "preview_text_hint"
+            } else if item.source_uri.is_some() {
+                "preview_source_hint"
+            } else {
+                "preview_image_hint"
+            },
+        ));
+    }
+
+    fn copied(self: &Rc<Self>, message: &str) {
+        self.cancel_reset();
+        self.status.set_text(message);
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            if let Some(preview) = weak.upgrade() {
+                preview.reset.take();
+                preview.show_hint();
+            }
+        });
+        self.reset.set(Some(timer));
     }
 
     fn copy(self: &Rc<Self>, window: &gtk::Window) {
@@ -65,21 +92,11 @@ impl Preview {
         } else if !drag_source::copy_items(&[item], &window.clipboard()) {
             show_message(window, tr("copy_failed"), &item.display_name());
         } else {
-            self.show_hint();
-            self.status.set_text(tr(if item.managed {
+            self.copied(tr(if item.managed {
                 "copied"
             } else {
                 "path_copied"
             }));
-            let weak = Rc::downgrade(self);
-            let timer =
-                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-                    if let Some(preview) = weak.upgrade() {
-                        preview.reset.take();
-                        preview.show_hint();
-                    }
-                });
-            self.reset.set(Some(timer));
         }
     }
 
@@ -168,6 +185,15 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
         gtk::accessible::Property::KeyShortcuts("Escape Ctrl+C"),
     ]);
     close_on_escape(window);
+    ui.preview_window.set(Some(window));
+    let owner = Rc::downgrade(ui);
+    window.connect_close_request(move |_| {
+        if let Some(ui) = owner.upgrade() {
+            ui.preview_window.set(None);
+            ui.suppress_row_hints.set(true);
+        }
+        glib::Propagation::Proceed
+    });
     let preview = Rc::new(Preview {
         ui: Rc::downgrade(ui),
         opened: RefCell::new(opened),
@@ -181,6 +207,18 @@ pub(super) fn present(window: &gtk::Window, ui: &Rc<Ui>, opened: ShelfItem, page
     let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
     layout.append(&preview.content);
     layout.append(&footer);
+    if let Some(view) = page
+        .downcast_ref::<gtk::ScrolledWindow>()
+        .and_then(|scroll| scroll.child())
+        .and_downcast::<gtk::TextView>()
+    {
+        let weak = Rc::downgrade(&preview);
+        view.buffer().connect_has_selection_notify(move |_| {
+            if let Some(preview) = weak.upgrade() {
+                preview.show_hint();
+            }
+        });
+    }
     preview.show_page(page, ui.model.borrow().items());
     window.set_child(Some(&layout));
 
@@ -228,10 +266,22 @@ impl Preview {
             let Some(window) = controller.widget().and_downcast::<gtk::Window>() else {
                 return glib::Propagation::Proceed;
             };
-            if gtk::prelude::GtkWindowExt::focus(&window).is_some_and(has_selected_text) {
+            let copy = keyboard_action(key, modifiers) == Some(KeyboardAction::Copy);
+            if let Some(selected) =
+                gtk::prelude::GtkWindowExt::focus(&window).filter(has_selected_text)
+            {
+                if copy {
+                    if let Some(view) = selected.downcast_ref::<gtk::TextView>() {
+                        view.emit_copy_clipboard();
+                    } else if let Some(label) = selected.downcast_ref::<gtk::Label>() {
+                        label.emit_copy_clipboard();
+                    }
+                    preview.copied(tr("selection_copied"));
+                    return glib::Propagation::Stop;
+                }
                 return glib::Propagation::Proceed;
             }
-            if keyboard_action(key, modifiers) == Some(KeyboardAction::Copy) {
+            if copy {
                 preview.copy(&window);
                 return glib::Propagation::Stop;
             }

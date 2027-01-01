@@ -13,7 +13,41 @@ use yeet::i18n::tr;
 use yeet::model::{ShelfItem, excerpt_line};
 
 impl Ui {
+    pub(super) fn close_preview(&self) {
+        if let Some(window) = self.preview_window.upgrade() {
+            window.close();
+        }
+    }
+
+    pub(super) fn connect_preview_return(self: &Rc<Self>) {
+        // The shelf can regain keyboard focus behind a transient window.
+        // Never leave one revision on screen while another gets Ctrl+C.
+        let weak = Rc::downgrade(self);
+        self.shelf.connect_is_active_notify(move |shelf| {
+            if shelf.is_active()
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.close_preview();
+            }
+        });
+        // Closing a preview can uncover a row the pointer was resting
+        // over. Only show its hint once the user moves the pointer again.
+        let motion = gtk::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |controller, _, _| {
+            // GTK also synthesises motion with no timestamp on unmap.
+            if controller.current_event_time() != gtk::gdk::CURRENT_TIME
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.suppress_row_hints.set(false);
+            }
+        });
+        self.shelf.add_controller(motion);
+    }
+
     pub(super) fn preview_item(self: &Rc<Self>, index: usize) {
+        self.close_preview();
         let model = self.model.borrow();
         let Some(item) = model.items().get(index).cloned() else {
             return;
@@ -30,6 +64,7 @@ impl Ui {
             .default_width(720)
             .default_height(520)
             .transient_for(&self.shelf)
+            .destroy_with_parent(true)
             .build();
         let page = if is_image(path) {
             image_page(&item, &title)
@@ -59,9 +94,9 @@ impl Ui {
                     "text_preview"
                 })));
             }
-            let text = match source_uri {
-                Some(uri) => uri,
-                None => match read_preview(path) {
+            let (text, truncated) = match source_uri {
+                Some(uri) => (uri, false),
+                None => match read_preview(path, TEXT_LIMIT) {
                     Ok(text) => text,
                     Err(error) => {
                         eprintln!("yeet: preview unavailable for {}: {error}", path.display());
@@ -78,21 +113,48 @@ impl Ui {
                 show_message(&self.shelf, tr("empty_file"), &title);
                 return;
             }
+            // Keep the truncation notice outside the selectable document.
+            if truncated {
+                let partial = tr("preview_truncated");
+                if item.managed {
+                    window.set_title(Some(partial));
+                } else {
+                    window.set_title(Some(&format!("{partial} — {title}")));
+                }
+            }
             let view = gtk::TextView::new();
+            // A read-only cursor still allows Shift+Arrow to select an excerpt.
             view.set_editable(false);
-            view.set_cursor_visible(false);
             view.set_wrap_mode(gtk::WrapMode::WordChar);
             view.set_left_margin(16);
             view.set_right_margin(16);
             view.set_top_margin(12);
             view.set_bottom_margin(12);
             view.buffer().set_text(&text);
+            view.buffer().place_cursor(&view.buffer().start_iter());
             view.update_property(&[
                 gtk::accessible::Property::Label(tr("text_preview")),
                 gtk::accessible::Property::ReadOnly(true),
                 gtk::accessible::Property::MultiLine(true),
             ]);
             let scroll = gtk::ScrolledWindow::builder().child(&view).build();
+            if item.managed {
+                // Keep a short quotation beside the document. Let longer
+                // notes grow up to the usual shelf height, then scroll.
+                window.set_default_size(super::SHELF_WIDTH, -1);
+                scroll.set_min_content_height(super::MIN_LIST_HEIGHT);
+                let weak = scroll.downgrade();
+                scroll.vadjustment().connect_changed(move |adjustment| {
+                    if adjustment.upper() > adjustment.page_size()
+                        && let Some(scroll) = weak.upgrade()
+                    {
+                        let height = adjustment.upper().ceil() as i32;
+                        scroll.set_min_content_height(
+                            height.clamp(super::MIN_LIST_HEIGHT, super::SHELF_HEIGHT),
+                        );
+                    }
+                });
+            }
             scroll.upcast()
         } else if cfg!(target_os = "windows") && is_program(path) {
             // Looking at a file must not run it.
@@ -177,13 +239,7 @@ const TEXT_LIMIT: usize = 256 * 1024;
 // the next lines on hover without reading a whole document or changing its
 // saved contents.
 pub(super) fn text_excerpt(path: &Path) -> Option<String> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(1024)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let text = String::from_utf8_lossy(&bytes).replace('\0', "�");
+    let (text, truncated) = read_preview(path, 1024).ok()?;
     let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
     let mut excerpt = lines
         .by_ref()
@@ -191,25 +247,38 @@ pub(super) fn text_excerpt(path: &Path) -> Option<String> {
         .map(|line| excerpt_line(line, 80))
         .collect::<Vec<_>>()
         .join("\n");
-    if lines.next().is_some() && !excerpt.ends_with('…') {
+    if (truncated || lines.next().is_some()) && !excerpt.is_empty() && !excerpt.ends_with('…') {
         excerpt.push('…');
     }
     (!excerpt.is_empty()).then_some(excerpt)
 }
 
-fn read_preview(path: &Path) -> io::Result<String> {
+fn read_preview(path: &Path, limit: usize) -> io::Result<(String, bool)> {
     let mut bytes = Vec::new();
     File::open(path)?
-        .take((TEXT_LIMIT + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > TEXT_LIMIT;
-    bytes.truncate(TEXT_LIMIT);
-    let mut text = decode_text(&bytes).replace('\0', "�");
+    let truncated = bytes.len() > limit;
     if truncated {
-        text.push_str("\n\n");
-        text.push_str(tr("preview_truncated"));
+        bytes.truncate(limit);
+        // A valid file need not end on a character boundary at our byte
+        // limit. Only drop an unfinished character when we cut the input.
+        let last_unit = match &bytes[..] {
+            [0xff, 0xfe, .., a, b] => Some(u16::from_le_bytes([*a, *b])),
+            [0xfe, 0xff, .., a, b] => Some(u16::from_be_bytes([*a, *b])),
+            _ => None,
+        };
+        if let Some(unit) = last_unit {
+            if (0xd800..=0xdbff).contains(&unit) {
+                bytes.truncate(limit - 2);
+            }
+        } else if let Err(error) = std::str::from_utf8(&bytes)
+            && error.error_len().is_none()
+        {
+            bytes.truncate(error.valid_up_to());
+        }
     }
-    Ok(text)
+    Ok((decode_text(&bytes).replace('\0', "�"), truncated))
 }
 
 /// Windows programs still write UTF-16 with a byte order mark and, in many
@@ -225,7 +294,7 @@ fn decode_text(bytes: &[u8]) -> String {
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
         _ => match std::str::from_utf8(bytes) {
             Ok(text) => text.to_owned(),
-            // The preview limit can cut the last character in half.
+            // A file being written can still have an incomplete last character.
             Err(error) if error.error_len().is_none() => {
                 String::from_utf8_lossy(bytes).into_owned()
             }
@@ -440,10 +509,37 @@ mod tests {
             format!("abc\0{}", "x".repeat(TEXT_LIMIT + 123)),
         )
         .unwrap();
-        let preview = read_preview(file.path()).unwrap();
+        let (preview, truncated) = read_preview(file.path(), TEXT_LIMIT).unwrap();
+        assert!(truncated);
         assert!(preview.starts_with("abc�"));
-        assert!(preview.ends_with(tr("preview_truncated")));
-        assert!(preview.len() < TEXT_LIMIT + 123);
+        assert!(preview.ends_with("xxx"));
+        assert_eq!(preview.chars().count(), TEXT_LIMIT);
+    }
+
+    #[test]
+    fn a_limited_preview_only_selects_complete_characters_from_the_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for bom in ["", "\u{feff}"] {
+            let sample = format!("{bom}会🍵");
+            fs::write(file.path(), &sample).unwrap();
+            for limit in sample.len() - 3..sample.len() {
+                let (text, truncated) = read_preview(file.path(), limit).unwrap();
+                assert_eq!((text.as_str(), truncated), ("会", true));
+            }
+            let (text, truncated) = read_preview(file.path(), sample.len()).unwrap();
+            assert_eq!((text.as_str(), truncated), ("会🍵", false));
+        }
+        for convert in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes = "\u{feff}会🍵"
+                .encode_utf16()
+                .flat_map(convert)
+                .collect::<Vec<_>>();
+            fs::write(file.path(), bytes).unwrap();
+            let (text, truncated) = read_preview(file.path(), 6).unwrap();
+            assert_eq!((text.as_str(), truncated), ("会", true));
+        }
+        fs::write(file.path(), format!("{}会🍵", " ".repeat(1020))).unwrap();
+        assert_eq!(text_excerpt(file.path()).as_deref(), Some("会…"));
     }
 
     #[test]

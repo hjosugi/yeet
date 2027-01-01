@@ -22,6 +22,11 @@ def opened_window(title):
     return window
 
 
+def geometry(window):
+    lines = xdo("getwindowgeometry", "--shell", window).splitlines()
+    return {name: int(value) for name, value in (line.split("=") for line in lines)}
+
+
 def close_preview(window):
     xdo("key", "Escape", "sleep", "0.3", "windowfocus", "--sync", window)
 
@@ -182,6 +187,74 @@ def check_scrolled_actions(home, state):
     wait_for("Undo lost the pinned selection", lambda: rows() == pinned)
 
 
+def check_preview_return(home, app, shelf):
+    def visible():
+        return set(xdo("search", "--onlyvisible", "--pid", str(app.pid)).splitlines())
+
+    def toggle():
+        subprocess.run(
+            [sys.argv[1], "--toggle"], env=app_environment(home), check=True, timeout=20
+        )
+
+    xdo("key", "Home", "mousemove", "--window", shelf, "130", "80")
+    base = visible()
+    xdo("key", "space")
+    preview = opened_window(r"v3\.webp$")
+    # Put the preview over the stationary pointer even on a wide Xvfb screen.
+    pos = geometry(shelf)
+    left, top = pos["X"] - 300, pos["Y"] - 60
+    xdo("windowmove", preview, str(left), str(top), "sleep", "0.3", "key", "Right")
+    opened_window(r"v2\.jpg$")
+    close_preview(shelf)
+    time.sleep(1.2)
+    assert visible() == base, "a stale tooltip covered the chosen revision"
+    xdo("mousemove", "--window", shelf, "144", "81")
+    wait_for("moving the pointer did not restore tooltips", lambda: visible() - base)
+
+    # Returning focus to the shelf must not leave a different revision
+    # visible over the row that will receive the next keyboard shortcut.
+    xdo("key", "space")
+    preview = opened_window(r"v2\.jpg$")
+    xdo("windowfocus", "--sync", shelf)
+    wait_for(
+        "old preview kept covering the active shelf", lambda: preview not in visible()
+    )
+    xdo("key", "Home", "space")
+    preview = opened_window(r"v3\.webp$")
+    toggle()
+    wait_for("preview outlived the shelf", lambda: not {shelf, preview} & visible())
+    toggle()
+    opened_window("^Yeet$")
+    wait_for("old preview returned with the shelf", lambda: visible() == base)
+
+
+def check_temporary_undo(home):
+    # The temporary shelf notice takes several lines at double text size.
+    # It used to clip Restore. Actually click it rather than sending Ctrl+Z.
+    style = home / "config/gtk-4.0/gtk.css"
+    style.parent.mkdir(parents=True)
+    style.write_text("label, text { font-size: 28px; }")
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"restore_shelf": False, "auto_hide": False}))
+    files = [home / f"meeting-{i}.txt" for i in range(5)]
+    for file in files:
+        file.touch()
+    app = subprocess.Popen([sys.argv[1], *files], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        xdo("sleep", "0.5", "key", "ctrl+a", "Delete", "sleep", "0.4")
+        rect = geometry(window)
+        x, y = rect["WIDTH"] // 2, rect["HEIGHT"] // 4
+        xdo("mousemove", "--window", window, str(x), str(y), "click", "1")
+        xdo("sleep", "0.4", "key", "Home", "ctrl+c")
+        expect_clipboard(bytes(files[-1]))
+        assert not (home / "data/yeet/shelf.json").exists()
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
 def check_image_with_source(home):
     file = home / "picture.png"
     icon = Path(__file__).resolve().parents[1] / "assets/icons/yeet-16.png"
@@ -228,7 +301,7 @@ def check(home, received):
     for file, image in zip(files, originals):
         file.write_bytes(image)
     note = home / "notes.txt"
-    contents = "A short note\n講座のメモ".encode()
+    contents = "Short note\n講座のメモ".encode()
     note.write_bytes(contents)
     state = home / "data/yeet/shelf.json"
     app = subprocess.Popen([sys.argv[1], note, *files], env=app_environment(home))
@@ -236,12 +309,20 @@ def check(home, received):
         window = opened_window("^Yeet$")
         xdo("sleep", "0.4", "key", "Home")
         before = state.read_bytes()
-        # Let GTK copy a selection in the text preview as usual.
+        # Switch between a read-only selection and the whole file path
+        # without re-opening the preview or touching the pointer.
         xdo("key", "End", "space")
         opened_window(r"notes\.txt$")
+        xdo("key", "ctrl+Home", "ctrl+shift+Right", "ctrl+c")
+        expect_clipboard(b"Short")
+        xdo("key", "ctrl+End", "shift+Left", "ctrl+c")
+        expect_clipboard("モ".encode())
+        xdo("key", "ctrl+Home", "ctrl+c")
+        expect_clipboard(bytes(note))
         xdo("key", "ctrl+a", "ctrl+c")
         expect_clipboard(contents)
         close_preview(window)
+        check_preview_return(home, app, window)
         # Start with a different revision on the clipboard. Ctrl+C in the
         # preview must copy just the open file, even with all rows selected.
         xdo("key", "Home", "Down", "ctrl+c")
@@ -300,3 +381,5 @@ if __name__ == "__main__":
         check(Path(directory), requests)
     with TemporaryDirectory() as directory, file_manager():
         check_image_with_source(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_temporary_undo(Path(directory))

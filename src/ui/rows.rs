@@ -184,9 +184,30 @@ impl Ui {
             let Some(ui) = weak.upgrade() else {
                 return false;
             };
+            if ui.suppress_row_hints.get() {
+                return false;
+            }
             if !path.exists() {
                 tooltip.set_text(Some(&format!("{detail}\n{}", tr("missing_file"))));
                 return true;
+            }
+            let text = if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
+                excerpt
+            } else {
+                detail.clone()
+            };
+            tooltip.set_text(Some(&text));
+            true
+        });
+        // Keep the full name readable over neighbouring revisions. The
+        // icon and the stack handle explain the current drag operation.
+        let weak = Rc::downgrade(self);
+        row_tooltip(&icon, move |tooltip| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            if ui.suppress_row_hints.get() {
+                return false;
             }
             let hint = {
                 let selected = ui.selected.borrow();
@@ -195,12 +216,7 @@ impl Ui {
                     other.id == id || (include_selection && selected.contains(&other.id))
                 }))
             };
-            let text = if passage && let Some(excerpt) = super::preview::text_excerpt(&path) {
-                format!("{excerpt}\n{}\n{hint}", tr("copy_to_body"))
-            } else {
-                format!("{detail}\n{hint}")
-            };
-            tooltip.set_text(Some(&text));
+            tooltip.set_text(Some(&hint));
             true
         });
         let pin = row_button(

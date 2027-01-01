@@ -49,6 +49,10 @@ thread_local! {
     static SHELF_BACKGROUND: gtk::CssProvider = gtk::CssProvider::new();
 }
 
+const SHELF_HEIGHT: i32 = 360;
+// Two normal rows, or one two-line name at double text scale.
+const MIN_LIST_HEIGHT: i32 = 104;
+
 pub struct Ui {
     _hold: gio::ApplicationHoldGuard,
     app: gtk::Application,
@@ -56,6 +60,8 @@ pub struct Ui {
     originals: RefCell<originals::Originals>,
     settings: Rc<RefCell<Settings>>,
     shelf: gtk::ApplicationWindow,
+    preview_window: glib::WeakRef<gtk::Window>,
+    suppress_row_hints: Cell<bool>,
     list: gtk::ListBox,
     count: gtk::Label,
     header: gtk::Box,
@@ -151,7 +157,7 @@ impl Ui {
             .application(app)
             .title("Yeet")
             .default_width(SHELF_WIDTH)
-            .default_height(360)
+            .default_height(SHELF_HEIGHT)
             .decorated(false)
             .resizable(true)
             .build();
@@ -249,8 +255,7 @@ impl Ui {
             .build();
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            // Two normal rows, or one two-line name at double text scale.
-            .min_content_height(104)
+            .min_content_height(MIN_LIST_HEIGHT)
             .vexpand(true)
             .child(&viewport)
             .build();
@@ -343,6 +348,8 @@ impl Ui {
             originals: RefCell::default(),
             settings: Rc::new(RefCell::new(settings)),
             shelf,
+            preview_window: glib::WeakRef::new(),
+            suppress_row_hints: Cell::new(false),
             list,
             count,
             header,
@@ -391,6 +398,7 @@ impl Ui {
         #[cfg(target_os = "linux")]
         drag_source::watch_x11_refusals(&ui);
         ui.apply_language();
+        ui.connect_preview_return();
         {
             let ui = ui.clone();
             hide.connect_clicked(move |_| ui.hide());
@@ -949,6 +957,7 @@ impl Ui {
     // An explicit click or shortcut should direct Ctrl+Z to the shelf.
     // A drag hovering over the edge must leave the other app in control.
     fn present_shelf(self: &Rc<Self>, monitor: Option<&gdk::Monitor>) {
+        self.close_preview();
         self.show(monitor);
         self.shelf.present();
     }
@@ -1047,6 +1056,7 @@ impl Ui {
     }
 
     fn hide(self: &Rc<Self>) {
+        self.close_preview();
         self.cancel_pending_hide();
         self.reset_notice();
         self.shelf_shown.set(false);
@@ -1334,7 +1344,8 @@ impl Ui {
     fn update_edge_hints(&self) {
         let mut tip = tr("hide_shelf").to_owned();
         let available = !self.edges.borrow().is_empty();
-        self.reopen_hint.set_visible(available);
+        self.reopen_hint
+            .set_visible(available && !self.restore_empty.get_visible());
         if available {
             let (drag, reopen) = match self.settings.borrow().edge {
                 ScreenEdge::Left => ("drag_left", "reopen_left"),

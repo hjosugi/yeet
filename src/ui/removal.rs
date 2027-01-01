@@ -263,7 +263,14 @@ impl Ui {
             .set_label(tr(if older { "undo_previous" } else { "undo" }));
         let ready = missing.is_some_and(|entry| entry.items.items().any(ShelfItem::is_available));
         let in_center = next.is_some() && missing.is_none() && self.model.borrow().is_empty();
-        self.restore_empty.set_visible(in_center);
+        // On a temporary shelf the retention notice can take three lines
+        // at large text sizes. Give the time-limited action the entire
+        // placeholder until the drop instructions are useful again.
+        if self.restore_empty.get_visible() != in_center {
+            self.restore_empty.set_visible(in_center);
+            self.empty.set_visible(!in_center);
+            self.update_edge_hints();
+        }
         self.undo_button
             .set_visible(next.is_some() && !ready && !in_center);
         self.missing_notice.set_visible(missing.is_some());
