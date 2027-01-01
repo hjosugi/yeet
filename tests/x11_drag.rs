@@ -500,9 +500,8 @@ fn retry_an_unacknowledged_drop() {
     xdo("key Delete");
     wait_for("Delete to remove the restored pin", only_note);
 
-    // Copying a file and text together shows a notice below the list.
-    // The bottom visible pin must still belong to the note, even before
-    // that notice disappears.
+    // Point at the last pin before copying a file and text together.
+    // Feedback appearing or clearing must not scroll another row under it.
     let files: Vec<_> = (0..12).map(|i| home.join(format!("report-{i}"))).collect();
     for path in &files {
         fs::write(path, "keep").unwrap();
@@ -513,23 +512,26 @@ fn retry_an_unacknowledged_drop() {
         shelf.items().len() == 13 && shelf.items()[12].id == note_id
     });
     xdo(&format!(
-        "windowfocus --sync {window} sleep 0.5 key End sleep 0.4 key shift+Up ctrl+c sleep 0.6"
+        "windowfocus --sync {window} sleep 0.5 key End sleep 0.4 \
+         mousemove --window {window} 326 272 key shift+Up ctrl+c sleep 0.6 click 1"
     ));
-    xdo(&format!("mousemove --window {window} 326 220 click 1"));
-    wait_for("unpinning the last row during the notice", || {
+    wait_for("unpinning the note during copy feedback", || {
         let shelf = ShelfModel::load(state.clone()).unwrap();
         !shelf.items().iter().any(|item| item.pinned)
     });
 
-    // Picking just the note must dismiss the previous mixed-file notice
-    // immediately. The bottom pin is back where it was before the notice.
-    xdo("key End sleep 0.4 key shift+Up ctrl+c sleep 0.6 key End sleep 0.4");
-    xdo(&format!("mousemove --window {window} 326 272 click 1"));
-    wait_for("the new selection to reclaim the notice area", || {
-        let shelf = ShelfModel::load(state.clone()).unwrap();
-        shelf
-            .items()
-            .iter()
-            .any(|item| item.id == note_id && item.pinned)
-    });
+    // Change the selection and click again without moving the pointer.
+    xdo("key End sleep 0.4 key shift+Up ctrl+c sleep 0.6 key End sleep 0.4 click 1");
+    wait_for(
+        "repinning the same note after changing the selection",
+        || {
+            let shelf = ShelfModel::load(state.clone()).unwrap();
+            let rows = shelf.items();
+            rows.len() == 13
+                && rows[12].id == note_id
+                && rows[12].pinned
+                && rows[..12].iter().all(|item| !item.pinned)
+        },
+    );
+    assert!(files.iter().all(|path| fs::read(path).unwrap() == b"keep"));
 }
