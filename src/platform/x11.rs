@@ -445,6 +445,10 @@ pub fn configure_edge(
         super::logical_strip_size(strip_size, monitor.scale_factor()),
         1,
     );
+    // GTK can constrain a later layout to the work area while leaving
+    // the dock at the monitor origin. That loses the panel's height at
+    // the bottom of the strip. A monitor resize rebuilds the strip.
+    window.set_height_request(monitor.geometry().height());
     window.connect_realize(prepare_edge);
     let map_monitor = monitor.clone();
     window.connect_map(move |window| {

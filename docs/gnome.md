@@ -68,8 +68,9 @@ switching to XWayland.
 
 From a source checkout on a system with GNOME Shell, run
 `bash scripts/test-gnome-placement.sh ./target/release/yeet` after building.
-It checks both edges with 202 items at 100%, 200% and 100% text size
-in a private headless session. Your display and settings stay unchanged.
+It checks both edges with 202 items at 100%, 200% and 100% text size.
+It also checks that the edge strip gives keyboard focus back. The private
+headless session leaves your display and settings unchanged.
 
 Use disposable files on one filesystem. Try the text checks both with
 the updated extension and with it disabled. Restart Yeet after switching.
@@ -79,7 +80,9 @@ the updated extension and with it disabled. Restart Yeet after switching.
    reopen it, then try again at your usual display scale. With the
    extension enabled, restart Yeet, increase text size to 200% and return
    to 100%. On either side, the shelf should stay vertically centered
-   below the top bar with a gap for the active edge.
+   below the top bar with a gap for the active edge. Without the extension,
+   click the edge near the bottom of the screen. Hide the shelf with Esc
+   and click the same spot again. It should still open.
 2. Select a line such as “明日の予定 – café 🍵” in Firefox on Wayland. Drag
    it to the screen edge, then onto the shelf. Drag the new row into a
    text box. The whole line should appear exactly once. Click the text
@@ -112,8 +115,10 @@ the updated extension and with it disabled. Restart Yeet after switching.
    to the empty shelf. Turn restore back on. The new item and your old
    pins should all be there now and after the next restart.
 8. Add two revisions of a picture from the same folder. Select the first
-   and press Ctrl+C. Open the second with Space, press Ctrl+C and paste into
-   a text editor. Check that the path is for the second picture. Back on
+   and press Ctrl+C. Hide the shelf, click in a text editor, then click
+   the screen edge. Open the second picture with Space, press Ctrl+C and
+   press Esc twice. Paste straight into the editor with Ctrl+V. Check that
+   the path is for the second picture. Back on
    the shelf, right-click it and choose **Reveal in file manager**. Files
    should select the second picture and the shelf should get out of the way.
 

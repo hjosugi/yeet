@@ -9,6 +9,7 @@
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const APP_ID = 'io.github.hjosugi.Yeet';
@@ -75,29 +76,32 @@ export default class YeetShelfExtension extends Extension {
     _track(window) {
         if (this._tracked.has(window))
             return;
-        const previous = global.display.focus_window;
         const shown = window.connect('shown', () => {
             this._untrack(window);
             this._apply(window);
-            // Rebuilding a strip after a monitor or settings change can
-            // give this invisible window keyboard focus. Never override
-            // a subsequent focus change by the user.
-            if (window.get_title() === EDGE_TITLE && this._isYeet(window) &&
-                previous && previous !== window && previous.get_title() !== EDGE_TITLE) {
-                if (this._focusId)
-                    GLib.Source.remove(this._focusId);
-                this._focusId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                    this._focusId = 0;
-                    if (global.display.focus_window === window &&
-                        previous.get_compositor_private()?.mapped &&
-                        previous.showing_on_its_workspace())
-                        previous.activate(global.get_current_time());
-                    return GLib.SOURCE_REMOVE;
-                });
-            }
         });
         const unmanaged = window.connect('unmanaged', () => this._untrack(window));
         this._tracked.set(window, [shown, unmanaged]);
+    }
+
+    // Mutter can focus the strip both on map and after the shelf closes.
+    // Give the most recently used visible window its keyboard back, unless
+    // the user or the compositor has already chosen another destination.
+    _returnEdgeFocus(window) {
+        if (this._focusId)
+            GLib.Source.remove(this._focusId);
+        this._focusId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._focusId = 0;
+            if (global.display.focus_window !== window)
+                return GLib.SOURCE_REMOVE;
+            const workspace = global.workspace_manager.get_active_workspace();
+            const previous = global.display.get_tab_list(Meta.TabList.NORMAL, workspace)
+                .find(w => w.located_on_workspace(workspace) && w.showing_on_its_workspace() &&
+                    w.get_compositor_private()?.mapped &&
+                    !(w.get_title() === EDGE_TITLE && this._isYeet(w)));
+            previous?.activate(global.get_current_time());
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _apply(window) {
@@ -127,6 +131,13 @@ export default class YeetShelfExtension extends Extension {
         // coordinates so repeated scale changes don't shift the shelf.
         const edge = this._preferredEdge();
         if (window.get_title() === EDGE_TITLE) {
+            if (!this._tracked.has(window)) {
+                const focus = window.connect('focus', () => this._returnEdgeFocus(window));
+                const unmanaged = window.connect('unmanaged', () => this._untrack(window));
+                this._tracked.set(window, [focus, unmanaged]);
+                if (global.display.focus_window === window)
+                    this._returnEdgeFocus(window);
+            }
             for (const actor of global.get_window_actors()) {
                 const other = actor.meta_window;
                 if (actor.mapped && other !== window && this._isYeet(other) &&

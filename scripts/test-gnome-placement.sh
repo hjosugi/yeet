@@ -42,6 +42,25 @@ export default class PlacementTest extends Extension {
                 stable = 0;
                 return GLib.SOURCE_CONTINUE;
             }
+            if (phase === 3) {
+                // Recreate Mutter giving the invisible strip keyboard
+                // focus after a map or a change of the active window.
+                if (global.display.focus_window === shelf) {
+                    phase++;
+                    edge.activate(global.get_current_time());
+                }
+                return GLib.SOURCE_CONTINUE;
+            }
+            if (phase === 4) {
+                if (++stable < 6)
+                    return GLib.SOURCE_CONTINUE;
+                const focus = global.display.focus_window;
+                console.log('Yeet placement after edge activation', focus?.get_title());
+                const result = focus === shelf ? '/passed' : '/focus-failed';
+                GLib.file_set_contents(GLib.get_home_dir() + result, 'ok');
+                this.timer = 0;
+                return GLib.SOURCE_REMOVE;
+            }
             const area = shelf.get_work_area_for_monitor(shelf.get_monitor());
             const f = shelf.get_frame_rect(), e = edge.get_frame_rect();
             const gap = left ? f.x - area.x : area.x + area.width - f.x - f.width;
@@ -61,9 +80,8 @@ export default class PlacementTest extends Extension {
             top ??= area.y;
             stable = 0;
             if (++phase === 3) {
-                GLib.file_set_contents(GLib.get_home_dir() + '/passed', 'ok');
-                this.timer = 0;
-                return GLib.SOURCE_REMOVE;
+                shelf.activate(global.get_current_time());
+                return GLib.SOURCE_CONTINUE;
             }
             settings.set_double('text-scaling-factor', phase === 1 ? 2 : 1);
             return GLib.SOURCE_CONTINUE;
@@ -101,6 +119,7 @@ app=$!
 for _ in {1..200}; do
     kill -0 "$shell" "$app"
     [[ -f passed ]] && exit 0
+    [[ -f focus-failed ]] && exit 1
     sleep .1
 done
 exit 1

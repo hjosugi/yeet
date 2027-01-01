@@ -81,7 +81,8 @@ struct Receiver {
     conn: RustConnection,
     atoms: Atoms,
     target: Window,
-    edge: u16,
+    width: u16,
+    height: u16,
 }
 
 impl Receiver {
@@ -107,14 +108,15 @@ impl Receiver {
         .check()
         .unwrap();
 
-        let edge = screen.width_in_pixels - 1;
+        let (width, height) = (screen.width_in_pixels, screen.height_in_pixels);
         conn.map_window(target).unwrap();
         conn.flush().unwrap();
         Self {
             conn,
             atoms,
             target,
-            edge,
+            width,
+            height,
         }
     }
 
@@ -250,9 +252,23 @@ impl Receiver {
     fn reopen(&self, window: Window) {
         xdo(&format!("windowfocus --sync {window} key Escape"));
         wait_for("shelf to hide", || !self.visible(window));
+        // Xvfb doesn't have a window manager. Check the constraint
+        // Mutter needs to keep the bottom of the strip below its panel
+        // on later layouts, then actually use the last row of pixels.
+        let strip = xdo("search --onlyvisible --name ^Yeet.edge$");
+        let hints = x11rb::properties::WmSizeHints::get_normal_hints(
+            &self.conn,
+            strip.trim().parse().unwrap(),
+        )
+        .unwrap()
+        .reply()
+        .unwrap()
+        .unwrap();
+        assert_eq!(hints.min_size.map(|(_, h)| h), Some(i32::from(self.height)));
         xdo(&format!(
-            "sleep 0.3 mousemove {} 300 sleep 0.1 click 1",
-            self.edge
+            "sleep 0.3 mousemove {} {} sleep 0.1 click 1",
+            self.width - 1,
+            self.height - 1
         ));
         wait_for("shelf to reopen at the edge", || self.visible(window));
     }
