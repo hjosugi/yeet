@@ -154,7 +154,6 @@ for key in Home Up End Down; do
 done
 
 cycle="restore-pin"
-# The pin jump button appears after GTK knows whether the list scrolls.
 # Undo must not leave a shorter viewport hiding the second line of the pin.
 xdotool key Home
 xdotool mousemove --window "$window" "$((width-75))" 70 click 1
@@ -165,8 +164,7 @@ touch "$work"/report-{01..12}.txt
 sleep .5
 [[ "$(grep -c '"id"' "$state")" == 14 ]]
 cp "$state" "$work/long"
-pin_position() {
-  xdotool mousemove --window "$window" "$((width-55))" 23 click 1
+menu_position() {
   sleep .6
   xdotool key shift+F10
   sleep .3
@@ -175,6 +173,10 @@ pin_position() {
   xdotool getwindowgeometry --shell "$(popup_windows)" | sed -n 's/^Y=//p'
   xdotool key Escape
   sleep .3
+}
+pin_position() {
+  xdotool mousemove --window "$window" "$((width-55))" 23 click 1
+  menu_position
 }
 first="$(pin_position)"
 xdotool key Home
@@ -190,5 +192,48 @@ if [[ -z "$first" || "$first" != "$restored" ]]; then
   echo "Jumping to the same pin after Undo shifted its row." >&2
   exit 1
 fi
+xdotool key Home
+top="$(menu_position)"
+for key in Next Next Prior; do
+  xdotool key "$key"
+  position="$(menu_position)"
+  if [[ -z "$top" || "$position" != "$top" ]]; then
+    echo "Paging clipped the focused row after $key ($top -> $position)." >&2
+    exit 1
+  fi
+done
+
+# Do not send an intended Undo to the document behind the shelf when the
+# pointer is already on the restore button at the five-second timeout.
+cycle="hover-restore"
+xdotool key ctrl+a Delete
+wait_for_state "$work/empty"
+xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
+sleep 5.5
+xdotool search --onlyvisible --name '^Yeet$' | grep -Fxq "$window"
+# A press that crosses the extended timeout must still complete on release.
+xdotool mousedown 1
+sleep 5
+xdotool search --onlyvisible --name '^Yeet$' | grep -Fxq "$window"
+xdotool mouseup 1
+wait_for_state "$work/long"
+
+# XWayland may retain the last pointer position when it jumps to a native
+# Wayland window. Hover alone must not keep an empty shelf around forever.
+cycle="idle-restore"
+xdotool key ctrl+a Delete
+wait_for_state "$work/empty"
+sleep .2
+xdotool mousemove --window "$window" "$((width/2+4))" "$((height/2))"
+sleep 10.6
+if xdotool search --onlyvisible --name '^Yeet$' | grep -Fxq "$window"; then
+  echo "An idle pointer kept the empty shelf open after the extra Undo interval." >&2
+  exit 1
+fi
+"$binary" --toggle
+timeout 5s xdotool search --sync --onlyvisible --name '^Yeet$' >/dev/null
+xdotool windowfocus --sync "$window"
+xdotool key ctrl+z
+wait_for_state "$work/long"
 kill -0 "$pid"
 echo "Repeated Undo preserved the process, files, shelf order and original selection."

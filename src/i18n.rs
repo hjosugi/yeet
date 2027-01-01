@@ -140,8 +140,8 @@ messages! {
     "clear_unpinned_count" => ("Clear unpinned ({count})", "ピンなし{count}件を外す"),
     "restore_items" => ("Restore to shelf (Ctrl+Z, 5 min)", "棚に戻す (Ctrl+Z・5分以内)"),
     "undo_session" => (
-        "Quitting Yeet clears undo history.",
-        "Yeet を終了すると元に戻せなくなります。",
+        "If the shelf hides, reopen it before pressing Ctrl+Z. Quitting Yeet clears undo history.",
+        "棚が隠れたら、開き直してから Ctrl+Z を押します。Yeet を終了すると元に戻せなくなります。",
     ),
     "undo" => ("Undo", "戻す"),
     "undo_previous" => ("Undo earlier", "前の操作を戻す"),
@@ -319,6 +319,10 @@ messages! {
     "copy_to_body" => (
         "Ctrl+C copies text. Dragging may attach a file.",
         "Ctrl+C で本文をコピー。ドラッグは添付になる場合があります。",
+    ),
+    "copy_path_hint" => (
+        "Ctrl+C copies the path for pasting into text.",
+        "パスを文章に貼るには Ctrl+C でコピーします。",
     ),
     "clipboard_shortcut" => ("Press {shortcut} twice", "{shortcut} を2回押す"),
     "selection_count" => ("{selected} of {total} selected", "{total}件中{selected}件を選択中"),

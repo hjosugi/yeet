@@ -40,9 +40,9 @@ used Shift to move the original, undo that move in the destination app first.
 With duplicate prevention on, re-adding the same original before pressing
 **Ctrl+Z** restores its pin on the new row.
 
-When the list scrolls, **Next pin** jumps between pinned items. The number
-beside ✓ counts selected items. **Clear
-unpinned** shows how many items it will remove across the entire shelf.
+With two or more items and at least one pin, **Next pin** takes you to the
+next pinned item. The number beside ✓ counts selected items. **Clear unpinned**
+shows how many items it will remove across the entire shelf.
 To remove just the selected rows, press **Delete**.
 
 Turning off **Restore shelf at launch** starts a temporary shelf next time.
@@ -117,8 +117,8 @@ environments.
 3. **Release** — drag items (individually, multi-selected, or as a whole
    stack) out of the shelf into any app.
 4. **Vanish** — when the last item leaves, the shelf shows **Undo** for
-   five seconds before hiding. A shelf
-   that came out for a drag and was not used goes away with the drag.
+   five seconds before hiding. Hover over the restore button for five
+   extra seconds. An unused shelf that appeared for a drag hides when the drag ends.
 
 ### Show while dragging
 

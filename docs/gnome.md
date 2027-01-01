@@ -66,13 +66,20 @@ switching to XWayland.
 
 ## Quick checks
 
+From a source checkout on a system with GNOME Shell, run
+`bash scripts/test-gnome-placement.sh ./target/release/yeet` after building.
+It checks both edges with 202 items at 100%, 200% and 100% text size
+in a private headless session. Your display and settings stay unchanged.
+
 Use disposable files on one filesystem. Try the text checks both with
 the updated extension and with it disabled. Restart Yeet after switching.
 
 1. Maximize Files, open the shelf with `yeet --toggle` and click back in
    Files. The shelf should stay above it at the chosen edge. Hide and
-   reopen it, then try again at your usual display scale. Change the text
-   size and check that the active edge still reaches the top bar.
+   reopen it, then try again at your usual display scale. With the
+   extension enabled, restart Yeet, increase text size to 200% and return
+   to 100%. On either side, the shelf should stay vertically centered
+   below the top bar with a gap for the active edge.
 2. Select a line such as “明日の予定 – café 🍵” in Firefox on Wayland. Drag
    it to the screen edge, then onto the shelf. Drag the new row into a
    text box. The whole line should appear exactly once. Click the text

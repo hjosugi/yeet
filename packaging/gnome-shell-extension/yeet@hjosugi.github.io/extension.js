@@ -140,8 +140,20 @@ export default class YeetShelfExtension extends Extension {
         if (window.get_title() === 'Yeet' && !this._tracked.has(window)) {
             const resized = window.connect('size-changed', () =>
                 this._place(window, this._preferredEdge()));
+            // Mutter can restore an earlier position *after* workareas-changed
+            // when large text is turned off, without resizing the shelf again.
+            // Correct only a shelf at the edge, leaving manual moves alone.
+            const moved = window.connect('position-changed', () => {
+                const area = window.get_work_area_for_monitor(window.get_monitor());
+                const frame = window.get_frame_rect();
+                if (frame.width + 2 * SHELF_MARGIN > area.width)
+                    return;
+                const right = area.x + area.width - frame.width;
+                if (frame.x <= area.x + SHELF_MARGIN || frame.x >= right - SHELF_MARGIN)
+                    this._placeShelf(window, area, frame, frame.x >= right - SHELF_MARGIN);
+            });
             const unmanaged = window.connect('unmanaged', () => this._untrack(window));
-            this._tracked.set(window, [resized, unmanaged]);
+            this._tracked.set(window, [resized, moved, unmanaged]);
         }
     }
 
@@ -159,11 +171,16 @@ export default class YeetShelfExtension extends Extension {
             window.move_resize_frame(false, x, area.y, width, area.height);
             return;
         }
+        this._placeShelf(window, area, frame, onRight);
+    }
+
+    _placeShelf(window, area, frame, onRight) {
         const x = onRight
             ? area.x + area.width - frame.width - SHELF_MARGIN
             : area.x + SHELF_MARGIN;
         const y = area.y + Math.max(0, Math.floor((area.height - frame.height) / 2));
-        window.move_frame(false, x, y);
+        if (x !== frame.x || y !== frame.y)
+            window.move_frame(false, x, y);
     }
 
     // Read the edge from Yeet's own settings so the two agree. Any problem

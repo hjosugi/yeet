@@ -348,11 +348,25 @@ impl Ui {
             return;
         }
         let weak = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(Duration::from_secs(5), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.pending_hide.take();
-                ui.hide_if_empty();
+        let mut extended = false;
+        let timer = glib::timeout_add_local(Duration::from_secs(5), move || {
+            let Some(ui) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // Allow time to read Undo and finish a click. XWayland can keep
+            // reporting a hover after the pointer has left for a Wayland
+            // window, so an idle hover gets only one extra interval.
+            let flags = ui.restore_empty.state_flags();
+            if ui.restore_empty.is_visible()
+                && (flags.contains(gtk::StateFlags::ACTIVE)
+                    || (!extended && flags.contains(gtk::StateFlags::PRELIGHT)))
+            {
+                extended = true;
+                return glib::ControlFlow::Continue;
             }
+            ui.pending_hide.take();
+            ui.hide_if_empty();
+            glib::ControlFlow::Break
         });
         self.pending_hide.set(Some(timer));
     }

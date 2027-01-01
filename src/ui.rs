@@ -444,11 +444,10 @@ impl Ui {
             scroll.vadjustment().connect_changed(move |adjustment| {
                 let page = adjustment.page_size();
                 let previous = previous_page.replace(page);
-                if let Some(ui) = weak.upgrade() {
-                    if page < previous {
-                        ui.keep_row_visible(adjustment, previous);
-                    }
-                    ui.update_pin_jump();
+                if page < previous
+                    && let Some(ui) = weak.upgrade()
+                {
+                    ui.keep_row_visible(adjustment, previous);
                 }
             });
         }
@@ -897,15 +896,6 @@ impl Ui {
         }
     }
 
-    fn update_pin_jump(&self) {
-        let scrolls = self
-            .list
-            .adjustment()
-            .is_some_and(|a| a.upper() > a.page_size());
-        self.next_pin
-            .set_visible(scrolls && self.model.borrow().items().iter().any(|i| i.pinned));
-    }
-
     fn update_shelf_actions(&self, items: &[ShelfItem]) {
         let removable = items.iter().filter(|item| !item.pinned).count();
         self.clear_button.set_sensitive(removable > 0);
@@ -918,6 +908,10 @@ impl Ui {
             .set_tooltip_text((removable > 0).then_some(clear_label.as_str()));
         set_button_accessibility(&self.clear_button, &clear_label, "");
         self.drag_all.set_visible(items.len() > 1);
+        // Keep the pin shortcut in the same place as the shelf grows or
+        // shrinks. A short list can still contain several similar versions.
+        self.next_pin
+            .set_visible(items.len() > 1 && removable < items.len());
         self.drag_all
             .set_text(&format!("{} ({})", tr("drag_all"), items.len()));
         let hint = drag_source::drag_hint(items.iter());
@@ -960,7 +954,6 @@ impl Ui {
         drop(model);
         self.refreshing.set(false);
         self.sync_selection();
-        self.update_pin_jump();
     }
 
     fn focus_selection(&self) {
@@ -2101,6 +2094,26 @@ fn install_keyboard(ui: &Rc<Ui>) {
         glib::Propagation::Proceed
     });
     ui.list.add_controller(navigation);
+
+    // GTK moves focus by whole rows but scrolls by a fraction of the page.
+    // Keep GTK's range selection and align the focused row after the move.
+    ui.list.connect_move_cursor(|list, step, _, _, _| {
+        if step != gtk::MovementStep::Pages {
+            return;
+        }
+        let (Some(adjustment), Some(start)) = (list.adjustment(), list.focus_child()) else {
+            return;
+        };
+        let offset = f64::from(start.allocation().y()) - adjustment.value();
+        list.add_tick_callback(move |list, _| {
+            if let Some(row) = list.focus_child() {
+                let bounds = row.allocation();
+                let max_offset = (adjustment.page_size() - f64::from(bounds.height())).max(0.);
+                adjustment.set_value(f64::from(bounds.y()) - offset.clamp(0., max_offset));
+            }
+            glib::ControlFlow::Break
+        });
+    });
 
     let keys = gtk::EventControllerKey::new();
     let ui_for_keys = ui.clone();

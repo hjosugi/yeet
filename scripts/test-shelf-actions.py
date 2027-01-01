@@ -127,6 +127,11 @@ def check_readded_pin(home, state, file):
     wait_for(
         "Undo must recover the pin on the re-added row", lambda: rows() == expected
     )
+    # The pin jump stays in place even when the whole list fits on screen.
+    xdo("key", "End", "ctrl+c")
+    expect_clipboard(os.fsencode(expected[-1]["path"]))
+    xdo("mousemove", "--window", window, "342", "24", "click", "1", "key", "ctrl+c")
+    expect_clipboard(bytes(file))
 
 
 def check(home, received):

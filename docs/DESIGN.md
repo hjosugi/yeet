@@ -164,7 +164,9 @@ away by a drag ending.
   Copying a single picture or a group of text and links still copies the content.
 - The same recovery window applies to removing rows and clearing unpinned
   items. After removal or a handoff the empty shelf shows Undo for five
-  seconds. The recipient keeps focus for any conflict prompt. CLI clear
+  seconds. Hovering over Restore adds another five seconds, and a press
+  can finish even if the timeout elapses. The recipient keeps focus for
+  any conflict prompt. CLI clear
   still takes effect immediately.
 
 ## 5. Platform strategy

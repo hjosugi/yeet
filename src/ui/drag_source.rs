@@ -376,8 +376,10 @@ pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Strin
     let mut pinned = false;
     let mut text = false;
     let mut files = false;
+    let mut paths_only = true;
     for item in items {
         pinned |= item.pinned;
+        paths_only &= !item.managed;
         if offers_text(item) {
             text = true;
         } else {
@@ -387,6 +389,8 @@ pub(super) fn drag_hint<'a>(items: impl Iterator<Item = &'a ShelfItem>) -> Strin
     let mut lines = Vec::new();
     if text && files {
         lines.push(tr("drag_as_files"));
+    } else if paths_only && files {
+        lines.push(tr("copy_path_hint"));
     }
     if pinned {
         lines.push(tr("drag_pinned"));
