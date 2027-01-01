@@ -976,6 +976,16 @@ impl Ui {
         drop(model);
         self.refreshing.set(false);
         self.sync_selection();
+
+        // A stationary pointer may still target the old list when the next
+        // Remove or the empty shelf's Undo appears under it. Let GDK deliver
+        // its pending motion after layout, before the next button press.
+        if self.shelf.is_mapped() {
+            self.shelf.add_tick_callback(|_, clock| {
+                clock.request_phase(gdk::FrameClockPhase::FLUSH_EVENTS);
+                glib::ControlFlow::Break
+            });
+        }
     }
 
     fn focus_selection(&self) {

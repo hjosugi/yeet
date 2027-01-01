@@ -5,7 +5,7 @@ use super::Ui;
 #[cfg(not(target_os = "windows"))]
 use super::plain_text;
 #[cfg(not(target_os = "windows"))]
-use super::rows::item_icon;
+use super::rows::{item_icon, preview_title};
 use gtk::{gdk, prelude::*};
 #[cfg(not(target_os = "windows"))]
 use std::cell::{Cell, RefCell};
@@ -193,21 +193,18 @@ impl ActiveDrag {
 
     fn preview(&self, ui: &Ui, drag: &gdk::Drag) {
         let ids = self.ids.borrow();
-        let model = ui.model.borrow();
-        let Some(first) = model
-            .items()
-            .iter()
-            .find(|item| Some(&item.id) == ids.first())
-        else {
+        let Some(index) = ids.first().and_then(|&id| ui.item_index(id)) else {
             return;
         };
+        let model = ui.model.borrow();
+        let items = model.items();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         content.add_css_class("drag-preview");
-        content.append(&item_icon(&first.path));
+        content.append(&item_icon(&items[index].path));
         let title = if self.mixed.get() {
             tr("drag_as_files").to_owned()
         } else {
-            first.display_name()
+            preview_title(items, index)
         };
         let label = gtk::Label::new(Some(&title));
         label.set_max_width_chars(20);

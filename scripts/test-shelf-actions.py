@@ -295,7 +295,8 @@ def check_repeat_remove(home):
         y = rect["Y"] + 87
         xdo("mousemove", str(x), str(y), "click", "1", "sleep", "0.4")
         assert rows() == before[1:], "first click missed Remove"
-        xdo("mousemove", str(x), str(y), "sleep", "0.1", "click", "1", "sleep", "0.4")
+        # No intervening motion. GTK must target the newly displayed row.
+        xdo("click", "1", "sleep", "0.4")
         assert rows() == before[2:], "second click missed Remove or changed a pin"
         assert geometry(window) == rect, "Undo shifted the row controls"
         xdo("key", "ctrl+z", "sleep", "0.3", "key", "ctrl+z")

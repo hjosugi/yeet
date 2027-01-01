@@ -206,15 +206,24 @@ done
 # Do not send an intended Undo to the document behind the shelf when the
 # pointer is already on the restore button at the five-second timeout.
 cycle="hover-restore"
-xdotool key ctrl+a Delete
+# Return the pointer immediately, before GTK has necessarily laid out
+# Restore. A second motion after waiting would hide a missed hover.
+xdotool key ctrl+a
+xdotool key --delay 1 Delete mousemove --window "$window" "$((width/2))" "$((height/2))"
 wait_for_state "$work/empty"
-xdotool mousemove --window "$window" "$((width/2))" "$((height/2))"
 sleep 5.5
-xdotool search --onlyvisible --name '^Yeet$' | grep -Fxq "$window"
+assert_restore_visible() {
+  if ! xdotool search --onlyvisible --name '^Yeet$' | grep -Fxq "$window"; then
+    echo "Shelf hid while $1 over Restore." >&2
+    xdotool getmouselocation >&2
+    exit 1
+  fi
+}
+assert_restore_visible hovering
 # A press that crosses the extended timeout must still complete on release.
 xdotool mousedown 1
 sleep 5
-xdotool search --onlyvisible --name '^Yeet$' | grep -Fxq "$window"
+assert_restore_visible pressing
 xdotool mouseup 1
 wait_for_state "$work/long"
 
