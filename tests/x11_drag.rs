@@ -307,10 +307,16 @@ impl Receiver {
             "windowfocus --sync {window} key Home mousemove --window {window} 120 22 sleep 0.3"
         ));
         let handle = header();
+        let copied_at = Instant::now();
         xdo("key ctrl+c sleep 0.35");
         assert!(header() != handle, "the copy confirmation disappeared");
         xdo(&format!("mousemove --window {window} 145 22"));
         wait_for("drag count after pointer movement", || header() == handle);
+        // A four-second timeout also restores the text without any motion.
+        assert!(
+            copied_at.elapsed() < Duration::from_secs(3),
+            "the drag count did not return promptly on pointer motion"
+        );
     }
 
     fn check_preview_text(&self, window: Window) {

@@ -219,6 +219,10 @@ impl Ui {
         let copy_result = gtk::Label::new(None);
         copy_result.set_accessible_role(gtk::AccessibleRole::Status);
         copy_result.set_can_target(false);
+        // Repaint the whole strip when swapping labels. With just the
+        // glyph bounds, GTK's Cairo renderer can leave a clipped descender
+        // in "Drag" or stray pixels above the confirmation (DejaVu Sans).
+        copy_result.add_css_class("copy-result");
         copy_result.set_ellipsize(gtk::pango::EllipsizeMode::End);
         copy_result.set_visible(false);
         if platform::supports_manual_placement() {
@@ -1515,7 +1519,7 @@ fn install_css() {
          .boxed-list row.duplicate { background: mix(@theme_base_color, @warning_color, 0.30); outline: 3px solid @warning_color; outline-offset: -3px; }\n\
          .drag-preview { padding: 8px; border-radius: 10px; background: @theme_bg_color; border: 1px solid @theme_selected_bg_color; }\n\
          .drag-count { padding: 0 6px; min-height: 20px; border-radius: 10px; color: @theme_selected_fg_color; background: @theme_selected_bg_color; font-weight: bold; }\n\
-         .shelf-footer, .shelf-header, .shelf-hint { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
+         .shelf-footer, .shelf-header, .shelf-hint, .copy-result { background: alpha(@theme_bg_color, 0.90); border-radius: 8px; }\n\
          .shelf-hint { padding: 4px 8px; }\n\
          .boxed-list row { background: alpha(@theme_base_color, 0.90); border-radius: 8px; margin-bottom: 3px; transition: 160ms ease-in-out; }\n\
          .row-actions { opacity: 0.72; transition: opacity 160ms ease-in-out; }\n\
