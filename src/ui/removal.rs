@@ -4,7 +4,7 @@
 
 use super::{Ui, scroll::Position, set_button_accessibility};
 use gtk::prelude::{ButtonExt, WidgetExt};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -126,6 +126,24 @@ fn a_missing_original_can_be_retried_without_blocking_the_previous_undo() {
 }
 
 impl Ui {
+    // Undo also holds a snapshot of the selection. Keep both snapshots
+    // pointed at the same originals after merging a temporary shelf.
+    pub(super) fn remap_shelf_selections(&self, replacements: &HashMap<Uuid, Uuid>) {
+        if replacements.is_empty() {
+            return;
+        }
+        let remap = |ids: &mut HashSet<Uuid>| {
+            *ids = ids
+                .iter()
+                .map(|id| *replacements.get(id).unwrap_or(id))
+                .collect();
+        };
+        remap(&mut self.selected.borrow_mut());
+        for entry in self.removals.borrow_mut().iter_mut() {
+            remap(&mut entry.selection);
+        }
+    }
+
     pub(super) fn finish_drop(self: &Rc<Self>, ids: &HashSet<Uuid>) {
         if let Some(batch) = self.model.borrow_mut().hold_transfers(ids) {
             let weak = Rc::downgrade(self);

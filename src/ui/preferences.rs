@@ -4,7 +4,9 @@
 use super::{Ui, apply_shelf_opacity, apply_theme, keyboard::close_on_escape};
 use crate::platform;
 use gtk::{gdk, prelude::*};
+use std::collections::HashMap;
 use std::rc::Rc;
+use uuid::Uuid;
 use yeet::i18n::{Language, set_language, tr};
 use yeet::model::ShelfModel;
 use yeet::settings::{
@@ -330,13 +332,14 @@ impl Ui {
 
     fn change_restore(self: &Rc<Self>, active: bool) -> std::io::Result<()> {
         let resume = active && self.model.borrow().is_temporary();
-        persist_restore_change(
+        let replacements = persist_restore_change(
             &mut self.settings.borrow_mut(),
             &mut self.model.borrow_mut(),
             active,
             Settings::save,
         )?;
         if resume {
+            self.remap_shelf_selections(&replacements);
             self.refresh();
         }
         Ok(())
@@ -534,17 +537,18 @@ fn persist_restore_change(
     model: &mut ShelfModel,
     active: bool,
     save: impl FnMut(&Settings) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> std::io::Result<HashMap<Uuid, Uuid>> {
     let mut next = settings.clone();
     next.restore_shelf = active;
+    let mut replacements = HashMap::new();
     save_with_action(settings, &next, save, || {
         if active {
-            model.resume_saving(settings.deduplicate_items)?;
+            replacements = model.resume_saving_with_ids(settings.deduplicate_items)?;
         }
         Ok(())
     })?;
     settings.restore_shelf = active;
-    Ok(())
+    Ok(replacements)
 }
 
 // Reserve the tallest translation so changing the setting never moves

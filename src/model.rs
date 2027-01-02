@@ -277,29 +277,54 @@ impl ShelfModel {
     /// Keep both shelves intact until the combined state is safely on disk.
     /// Existing rows keep their IDs, and new items appear at the top.
     pub fn resume_saving(&mut self, deduplicate_items: bool) -> io::Result<()> {
+        self.resume_saving_with_ids(deduplicate_items).map(drop)
+    }
+
+    /// Report changed temporary IDs so the caller can keep a selection on
+    /// the same files, even when the surviving rows have different positions.
+    pub fn resume_saving_with_ids(
+        &mut self,
+        deduplicate_items: bool,
+    ) -> io::Result<HashMap<Uuid, Uuid>> {
         if !self.temporary {
-            return Ok(());
+            return Ok(HashMap::new());
         }
         let path = self.state_path.clone().expect("temporary shelf has a path");
-        let mut saved = Self::load_with_deduplication(path, deduplicate_items)?;
-        let old_count = saved.items.len();
+        // Reconcile both sets in one pass. Some saved rows may be duplicates
+        // too, if the user allowed duplicates in an earlier session.
+        let mut saved = Self::load_with_deduplication(path, false)?;
+        let start = saved.items.len();
         saved.items.extend(self.items.iter().cloned());
         ensure_unique_ids(&mut saved.items);
+        let mut survivors: Vec<_> = saved.items[start..].iter().map(|row| row.id).collect();
+        let mut old_count = start;
         let duplicates = deduplicate_items.then(|| {
-            let mut duplicates = deduplicate(&mut saved.items);
-            let mut incoming: Vec<_> = saved.items[old_count..].iter().map(|row| row.id).collect();
-            captures::merge(&mut saved.items, &mut incoming, &mut duplicates);
+            let mut duplicates = deduplicate_with(&mut saved.items, |index, kept| {
+                if index < start {
+                    old_count -= 1;
+                } else {
+                    survivors[index - start] = kept;
+                }
+            });
+            let incoming = saved.items[old_count..].iter().map(|row| row.id).collect();
+            captures::merge(&mut saved.items, &incoming, &mut survivors, &mut duplicates);
             duplicates
         });
         saved.items.rotate_left(old_count);
         saved.save()?;
 
+        let changes = self
+            .items
+            .iter()
+            .zip(survivors)
+            .filter_map(|(row, kept)| (row.id != kept).then_some((row.id, kept)))
+            .collect();
         self.temporary = false;
         self.items = saved.items;
         if let Some(duplicates) = duplicates {
             self.discard(duplicates);
         }
-        Ok(())
+        Ok(changes)
     }
 
     /// Only temporary rows are discarded on normal exit. A saved shelf,
@@ -596,7 +621,8 @@ impl ShelfModel {
         }
         let mut duplicates = RemovedItems(Vec::new());
         if deduplicate && removed.items().any(|item| item.managed) {
-            captures::merge(&mut self.items, &mut restored, &mut duplicates);
+            let incoming = restored.iter().copied().collect();
+            captures::merge(&mut self.items, &incoming, &mut restored, &mut duplicates);
             let mut seen = HashSet::new();
             restored.retain(|id| seen.insert(*id));
         }
@@ -1196,6 +1222,13 @@ fn comparison_path(path: &Path) -> PathBuf {
 /// The first row keeps the position and ID, but any duplicate can carry
 /// the pin. Keep paths lossless even when they contain non-UTF-8 bytes.
 fn deduplicate(items: &mut Vec<ShelfItem>) -> RemovedItems {
+    deduplicate_with(items, |_, _| {})
+}
+
+fn deduplicate_with(
+    items: &mut Vec<ShelfItem>,
+    mut on_duplicate: impl FnMut(usize, Uuid),
+) -> RemovedItems {
     #[derive(Eq, Hash, PartialEq)]
     enum Key {
         Link(String),
@@ -1209,6 +1242,7 @@ fn deduplicate(items: &mut Vec<ShelfItem>) -> RemovedItems {
             None => Key::Path(comparison_path(&item.path)),
         };
         if let Some(&old) = first.get(&key) {
+            on_duplicate(index, items[old].id);
             items[old].pinned |= item.pinned;
             removed.push((index, item));
         } else {
@@ -1282,8 +1316,16 @@ mod tests {
         fresh.add_remote_uri(url).unwrap();
         fresh.toggle_pinned(0).unwrap();
         let link = fresh.items()[0].clone();
+        let file_id = fresh.items()[1].id;
         let batch = fresh.hold_transfers(&HashSet::from([link.id])).unwrap();
-        fresh.resume_saving(true).unwrap();
+        let selection = fresh.resume_saving_with_ids(true).unwrap();
+        assert_eq!(
+            selection,
+            HashMap::from([
+                (link.id, saved.items()[0].id),
+                (file_id, saved.items()[1].id)
+            ])
+        );
         assert_eq!(fresh.items().len(), 2);
         assert!(fresh.items().iter().all(|item| item.pinned));
         assert_eq!(fresh.items()[0].id, saved.items()[0].id);
@@ -1299,7 +1341,7 @@ mod tests {
         let mut duplicates = ShelfModel::temporary(state.clone());
         duplicates.add_paths([file]).unwrap();
         duplicates.add_remote_uri(url).unwrap();
-        duplicates.resume_saving(false).unwrap();
+        assert!(duplicates.resume_saving_with_ids(false).unwrap().is_empty());
         assert_eq!(duplicates.items().len(), 4);
         assert_eq!(
             ShelfModel::load_with_deduplication(state, false)
@@ -1307,6 +1349,39 @@ mod tests {
                 .items(),
             duplicates.items()
         );
+    }
+
+    #[test]
+    fn merging_reconciles_old_duplicates_and_remaps_only_temporary_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("shelf.json");
+        let path = dir.path().join("report");
+        fs::write(&path, "final").unwrap();
+        let mut saved = ShelfModel::empty(state.clone());
+        saved
+            .add_paths_report_with_deduplication([path.clone(), path.clone()], false)
+            .unwrap();
+        saved.toggle_pinned(1).unwrap();
+        saved.add_text("first saved row").unwrap();
+        let mut fresh = ShelfModel::temporary(state.clone());
+        fresh.add_paths([path]).unwrap();
+        fresh.add_text("new").unwrap();
+        let selected = fresh.items()[1].id;
+        // A colliding identifier must not select the unrelated saved note.
+        let collision = saved.items()[0].id;
+        fresh.items[0].id = collision;
+        let changes = fresh.resume_saving_with_ids(true).unwrap();
+        assert_eq!(fresh.items().len(), 3);
+        assert_eq!(fresh.items()[1].id, collision);
+        assert!(fresh.items()[2].pinned);
+        assert_eq!(
+            changes,
+            HashMap::from([
+                (selected, saved.items()[1].id),
+                (collision, fresh.items()[0].id),
+            ])
+        );
+        assert_eq!(ShelfModel::load(state).unwrap().items(), fresh.items());
     }
 
     #[test]

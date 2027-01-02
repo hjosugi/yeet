@@ -27,7 +27,7 @@ def geometry(window):
     return {name: int(value) for name, value in (line.split("=") for line in lines)}
 
 
-def close_preview(window):
+def close_dialog(window):
     xdo("key", "Escape", "sleep", "0.3", "windowfocus", "--sync", window)
 
 
@@ -164,7 +164,7 @@ def check_readded_pin(home, state, file):
         xdo("key", "Home", "Tab", "Tab", "Tab", *action, "key", "space", "sleep", "0.3")
         assert rows() == pinned, "Space activated a stale row button"
         opened_window(r"v3\.webp$")
-        close_preview(window)
+        close_dialog(window)
     # Explicit keyboard activation of the button must still work.
     xdo("key", "Home", "Tab", "Tab", "Tab", "space")
     wait_for("could not remove the pin", lambda: len(rows()) == 2)
@@ -252,7 +252,7 @@ def check_preview_return(home, app, shelf):
     left, top = pos["X"] - 300, pos["Y"] - 60
     xdo("windowmove", preview, str(left), str(top), "sleep", "0.3", "key", "Right")
     opened_window(r"v2\.jpg$")
-    close_preview(shelf)
+    close_dialog(shelf)
     # XWayland can send a timestamped motion at the same coordinates
     # when the preview uncovers the row under the stationary pointer.
     xdo("mousemove", "--window", shelf, "130", "80")
@@ -408,7 +408,7 @@ def check_notice_target(home, large=True):
             opened_window("^Workshop programme$")
             xdo("sleep", "0.3", "key", "ctrl+c")
             expect_clipboard(url.encode())
-            close_preview(window)
+            close_dialog(window)
             xdo("key", "shift+Down", "shift+F10", "sleep", "0.3", "key", "Return")
             expect_clipboard(f"{url}\n{note.read_text()}".encode())
         assert note.read_text() == "Registration opens at 2 pm."
@@ -704,6 +704,37 @@ def check_failed_writes(home):
         app.wait(timeout=10)
 
 
+def check_temporary_selection(home):
+    # Two revisions are already saved. The temporary shelf contains only
+    # the final version, which will be merged into the second saved row.
+    draft, final = [home / folder / "Workshop.txt" for folder in ("draft", "final")]
+    for path in (draft, final):
+        path.parent.mkdir()
+        path.write_text(path.parent.name)
+    config = home / "config/yeet/settings.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"language": "english", "restore_shelf": False}))
+    state = home / "data/yeet/shelf.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps([{"path": str(draft)}, {"path": str(final), "pinned": True}]))
+    app = subprocess.Popen([sys.argv[1], final], env=app_environment(home))
+    try:
+        window = opened_window("^Yeet$")
+        xdo("sleep", "0.4", "mousemove", "--window", window, "250", "330", "click", "1")
+        opened_window("^Yeet Settings$")
+        xdo("sleep", "0.4", "key", "Tab", "Tab", "space")
+        wait_for("shelves were not combined", lambda: json.loads(config.read_bytes())["restore_shelf"])
+        close_dialog(window)
+        xdo("key", "ctrl+c")
+        expect_file_clipboard(final)
+        rows = json.loads(state.read_bytes())
+        assert [row["path"] for row in rows] == [str(draft), str(final)]
+        assert rows[1]["pinned"]
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+
+
 def check_temporary_undo(home):
     # The temporary shelf notice takes several lines at double text size.
     # It used to clip Restore. Actually click it rather than sending Ctrl+Z.
@@ -757,7 +788,7 @@ def check_partial_preview(home):
         expect_clipboard(visible)
         xdo("key", "ctrl+Home", "ctrl+c")
         expect_file_clipboard(original)
-        close_preview(window)
+        close_dialog(window)
         assert original.read_bytes() == contents
     finally:
         app.terminate()
@@ -783,7 +814,7 @@ def check_paste(home):
         xdo("key", "ctrl+a", "ctrl+c")
         expect_clipboard(text)
         xdo("key", "ctrl+v", "sleep", "0.2")
-        close_preview(window)
+        close_dialog(window)
         xdo("key", "ctrl+shift+v", "sleep", "0.2")
         assert state.read_bytes() == before, "unexpected capture outside shelf Ctrl+V"
         blocked = state.with_suffix(".json.tmp")
@@ -912,7 +943,7 @@ def check(home, received):
         xdo("key", "End", *(["Tab"] * 7), "ctrl+a", "space", "sleep", "0.3")
         assert state.read_bytes() == before, "Space cleared the shelf after Select All"
         opened_window(r"notes\.txt$")
-        close_preview(window)
+        close_dialog(window)
         # Switch between a read-only selection and the whole file path
         # without re-opening the preview or touching the pointer.
         xdo("key", "End", "space")
@@ -925,7 +956,7 @@ def check(home, received):
         expect_file_clipboard(note)
         xdo("key", "ctrl+a", "ctrl+c")
         expect_clipboard(contents)
-        close_preview(window)
+        close_dialog(window)
         check_preview_return(home, app, window)
         # Start with a different revision on the clipboard. Ctrl+C in the
         # preview must copy just the open file, even with all rows selected.
@@ -933,7 +964,7 @@ def check(home, received):
         expect_file_clipboard(files[0])
         xdo("key", "space")
         opened_window(r"v2\.jpg$")
-        close_preview(window)
+        close_dialog(window)
         xdo("key", "Home", "ctrl+a", "space")
         opened_window(r"v3\.webp$")
         xdo("key", "ctrl+c")
@@ -974,7 +1005,7 @@ def check(home, received):
         expect_file_clipboard(renamed)
         renamed.rename(files[1])
         wait_for("shelf lost order or identity", lambda: state.read_bytes() == before)
-        close_preview(window)
+        close_dialog(window)
         xdo("key", "End", "ctrl+c")
         expect_file_clipboard(note)
         check_local_copy_menu(files[1])
@@ -1010,6 +1041,8 @@ if __name__ == "__main__":
         check_partial_preview(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_temporary_undo(Path(directory))
+    with TemporaryDirectory() as directory, file_manager():
+        check_temporary_selection(Path(directory))
     with TemporaryDirectory() as directory, file_manager():
         check_folder(Path(directory))
     with TemporaryDirectory() as directory, file_manager():

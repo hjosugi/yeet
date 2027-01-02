@@ -40,13 +40,13 @@ impl Capture {
 /// preexisting pairs alone, as the user might have kept both on purpose.
 pub(super) fn merge(
     items: &mut Vec<ShelfItem>,
-    incoming: &mut [Uuid],
+    incoming_ids: &HashSet<Uuid>,
+    survivors: &mut [Uuid],
     discarded: &mut RemovedItems,
 ) {
-    if incoming.is_empty() {
+    if incoming_ids.is_empty() {
         return;
     }
-    let incoming_ids: HashSet<_> = incoming.iter().copied().collect();
     let (new, existing): (Vec<_>, Vec<_>) = (0..items.len())
         .filter(|&i| items[i].managed)
         .partition(|&i| incoming_ids.contains(&items[i].id));
@@ -80,7 +80,7 @@ pub(super) fn merge(
     }
     // Follow the surviving ID. The caller defers cleanup until the shelf
     // is safely written and any open transfers have finished.
-    for id in incoming {
+    for id in survivors {
         if let Some(&kept) = replaced.get(id) {
             *id = kept;
         }
@@ -153,7 +153,14 @@ mod tests {
         assert!(before.iter().all(ShelfItem::is_available));
         assert_eq!(fs::read(&state).unwrap(), saved_json);
         fs::remove_dir(blocker).unwrap();
-        fresh.resume_saving(true).unwrap();
+        let selection = fresh.resume_saving_with_ids(true).unwrap();
+        assert_eq!(
+            selection,
+            HashMap::from([
+                (copies[0].id, saved.items()[0].id),
+                (copies[1].id, saved.items()[1].id),
+            ])
+        );
         assert_eq!(fresh.items().len(), 5);
         assert_eq!(&fresh.items()[..3], &before[..3]);
         for (merged, original) in fresh.items()[3..].iter().zip(saved.items()) {

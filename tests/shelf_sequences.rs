@@ -144,6 +144,7 @@ fn repeated_temporary_shelves_keep_the_right_captures_and_pins() {
             if pick(6) == 0 {
                 incoming.end_session();
             } else {
+                let mut replacements = HashMap::new();
                 for new in incoming.items().iter().rev() {
                     let bytes = fs::read(&new.path).unwrap();
                     if let Some(old) = expected.iter_mut().find(|row| {
@@ -151,6 +152,7 @@ fn repeated_temporary_shelves_keep_the_right_captures_and_pins() {
                             && row.mime_type == new.mime_type
                             && fs::read(&row.path).unwrap() == bytes
                     }) {
+                        replacements.insert(new.id, old.id);
                         old.pinned |= new.pinned;
                     } else {
                         expected.insert(0, new.clone());
@@ -166,7 +168,8 @@ fn repeated_temporary_shelves_keep_the_right_captures_and_pins() {
                     );
                     fs::remove_dir(blocker).unwrap();
                 }
-                incoming.resume_saving(true).unwrap();
+                let merged = incoming.resume_saving_with_ids(true).unwrap();
+                assert_eq!(merged, replacements, "{case}");
                 assert_eq!(incoming.items(), expected, "{case}");
             }
             saved = ShelfModel::load(state.clone()).unwrap();
