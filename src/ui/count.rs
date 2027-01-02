@@ -1,7 +1,7 @@
 //! Selection feedback and the scope of a drag from the shelf.
 
 use super::drag_source::SelectionContent;
-use gtk::prelude::*;
+use gtk::{pango, prelude::*};
 use yeet::i18n::tr;
 
 pub(super) struct ShelfCount {
@@ -9,6 +9,7 @@ pub(super) struct ShelfCount {
     total: gtk::Label,
     selected: gtk::Label,
     as_files: gtk::Label,
+    widest_selection: gtk::Label,
 }
 
 impl ShelfCount {
@@ -22,7 +23,13 @@ impl ShelfCount {
         let total = gtk::Label::new(None);
         let selected = gtk::Label::new(None);
         let as_files = gtk::Label::new(None);
-        for label in [&total, &selected, &as_files] {
+        // Reserve the largest selection before opening. Tabular figures
+        // keep 1 and 8 the same width, even at high text scales.
+        let widest_selection = gtk::Label::new(None);
+        let numbers = pango::AttrList::new();
+        numbers.insert(pango::AttrFontFeatures::new("tnum"));
+        for label in [&total, &selected, &as_files, &widest_selection] {
+            label.set_attributes(Some(&numbers));
             label.set_xalign(0.0);
             label.set_justify(gtk::Justification::Center);
             widget.add_child(label);
@@ -32,6 +39,7 @@ impl ShelfCount {
             total,
             selected,
             as_files,
+            widest_selection,
         }
     }
 
@@ -60,6 +68,8 @@ impl ShelfCount {
             .set_text(&tr("shelf_selected").replace("{count}", &count.to_string()));
         self.as_files
             .set_text(&tr("shelf_selected_files").replace("{count}", &count.to_string()));
+        self.widest_selection
+            .set_text(&tr("shelf_selected_files").replace("{count}", &total.to_string()));
         self.widget.set_visible_child(if count == 0 {
             &self.total
         } else if content.mixed_files() {

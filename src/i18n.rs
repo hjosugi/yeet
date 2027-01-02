@@ -426,7 +426,7 @@ messages! {
     "clipboard_shortcut" => ("Press {shortcut} twice", "{shortcut} を2回押す"),
     "selection_count" => ("{selected} of {total} selected", "{total}件中{selected}件を選択中"),
     "shelf_selected" => ("Selected\n{count}", "選択中\n{count}件"),
-    "shelf_selected_files" => ("Selected\n{count} files", "選択中\n{count}ファイル"),
+    "shelf_selected_files" => ("Selected\n{count} files", "ファイル\n{count}件選択"),
     "shelf_total" => ("Total\n{count}", "合計\n{count}件"),
 }
 

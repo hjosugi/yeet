@@ -347,7 +347,7 @@ def check_notice_target(home, large=True):
     css.parent.mkdir(parents=True)
     css.write_text("window { font-size: %dpx; }" % (26 if large else 13))
     state = home / "data/yeet/shelf.json"
-    files = [home / f"report-{i}.txt" for i in range(6)]
+    files = [home / f"report-{i}.txt" for i in range(8 if large else 6)]
     for file in files:
         file.write_text(file.name)
     entries = [{"path": str(file), "pinned": False} for file in files]
@@ -369,8 +369,10 @@ def check_notice_target(home, large=True):
     try:
         window = opened_window("^Yeet$")
         keys = ("Home", "ctrl+a") if large else ("End", "shift+Up")
-        xdo("sleep", "0.6", "key", *keys, "sleep", "0.3")
+        xdo("sleep", "0.6")
         rect = geometry(window)
+        xdo("key", *keys, "sleep", "0.3")
+        assert geometry(window) == rect, "selection resized the shelf"
         x = rect["X"] + rect["WIDTH"] - 75
         y = rect["Y"] + (133 if large else 220)
         xdo("mousemove", str(x), str(y))
