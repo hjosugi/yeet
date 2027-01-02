@@ -405,8 +405,20 @@ def check_notice_target(home, large=True):
                     f"missed Pin click {i + 1}",
                     lambda: json.loads(state.read_bytes())[target]["pinned"] == pinned,
                 )
-            # Moving off the button before releasing must still cancel.
-            xdo("mousedown", "1", "mousemove", "0", "0", "sleep", "0.2", "mouseup", "1", "sleep", "0.3")
+            # Cancelling a button press must not start a file transfer.
+            # A failed drag of this mixed selection would show a notice,
+            # moving a different pin under the pointer on the next click.
+            for offset in (75, 35, 115):
+                xdo(
+                    "mousemove", str(rect["X"] + rect["WIDTH"] - offset), str(y),
+                    "mousedown", "1", "sleep", "0.1", "mousemove", "0", "0",
+                    "sleep", "0.2", "mouseup", "1", "sleep", "0.3",
+                )
+                check_pins([entries[target]["path"]])
+                assert geometry(window) == rect, "dragging off a button started a transfer"
+            xdo("mousemove", str(x), str(y), "click", "1", "sleep", "0.3")
+            check_pins([])
+            xdo("click", "1", "sleep", "0.3")
             check_pins([entries[target]["path"]])
         xdo("mousemove", "0", "0")
         if not large:

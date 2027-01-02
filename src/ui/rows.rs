@@ -471,8 +471,12 @@ impl Ui {
         if self.settings.borrow().reduced_motion {
             actions.add_css_class("no-motion");
         }
-        content.append(&icon);
-        content.append(&name);
+        // Let a user cancel a press on Preview, Pin or Remove by moving
+        // away. Starting a drag there could send the whole selection.
+        let draggable = gtk::Box::new(gtk::Orientation::Horizontal, content.spacing());
+        draggable.append(&icon);
+        draggable.append(&name);
+        content.append(&draggable);
         content.append(&actions);
         row.set_child(Some(&content));
         let caption = Rc::new(RowCaption {
@@ -527,7 +531,7 @@ impl Ui {
             remove.connect_clicked(move |_| ui.remove_item(id));
         }
         attach_context_menu(&row, &content, self, item.id);
-        add_drag_source(&content, self, Some(item.id));
+        add_drag_source(&draggable, self, Some(item.id));
         row
     }
 
