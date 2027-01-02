@@ -59,7 +59,9 @@ pub fn build(version: &str) -> Result<()> {
     // Keep the downloaded plugin intact. Give our copy its own name so
     // linuxdeploy cannot pick up the original from its own directory.
     let plugin = tools.join("linuxdeploy-plugin-yeetgtk.sh");
-    fs::write(&plugin, native_gtk_plugin(&fs::read_to_string(gtk_plugin)?))?;
+    let gtk = native_gtk_plugin(&fs::read_to_string(gtk_plugin)?);
+    let gio = include_str!("../../packaging/linux/appimage-gio.sh");
+    fs::write(&plugin, format!("{gtk}\n{gio}"))?;
     make_executable(&plugin)?;
 
     let output_name = format!("yeet-{version}-linux-x86_64.AppImage");

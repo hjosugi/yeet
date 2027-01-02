@@ -18,7 +18,7 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libgtk-4-dev libwayland-dev wayland-protocols
-          meson ninja-build sway
+          meson ninja-build sway xvfb xdotool xclip python3-gi
           patchelf desktop-file-utils librsvg2-dev libgdk-pixbuf-2.0-dev file
       - name: Build gtk4-layer-shell
         shell: bash
@@ -42,8 +42,8 @@ jobs:
         run: |
           cargo xtask package linux-tar
           cargo xtask package appimage
-      - name: Verify the packaged AppImage on Wayland
-        run: APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/test-layer-shell-smoke.sh ./dist/yeet-*-linux-x86_64.AppImage
+      - name: Verify AppImage placement, previews and file manager actions
+        run: bash scripts/test-appimage.sh ./dist/yeet-*-linux-x86_64.AppImage
       - name: Package the optional GNOME Shell extension
         shell: bash
         run: |

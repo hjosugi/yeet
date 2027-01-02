@@ -32,6 +32,13 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.15" date="2027-01-02">
+      <description>
+        <p>Open folders and files from the AppImage even when your
+        Linux distribution installs the desktop launcher in a different
+        location from the system that built Yeet.</p>
+      </description>
+    </release>
     <release version="0.7.14" date="2027-01-02">
       <description>
         <p>Keep your chosen shelf position when switching to a smaller
