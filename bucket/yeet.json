@@ -1,6 +1,6 @@
 {
     "$schema": "https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json",
-    "version": "0.7.13",
+    "version": "0.7.14",
     "description": "A native drag-and-drop shelf for Wayland and Windows (portable Windows build).",
     "homepage": "https://github.com/hjosugi/yeet",
     "license": "MIT",
@@ -12,9 +12,9 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/hjosugi/yeet/releases/download/v0.7.13/yeet-0.7.13-windows-x64.zip",
-            "hash": "3f3429eddaabebc8aba0abe9b632107ca41eec90f91f13cbfb332b3bc9011eca",
-            "extract_dir": "yeet-0.7.13-windows-x64"
+            "url": "https://github.com/hjosugi/yeet/releases/download/v0.7.14/yeet-0.7.14-windows-x64.zip",
+            "hash": "e6966bcb62eebe904492550734c7dd25c34022645a02af07121116acb905724d",
+            "extract_dir": "yeet-0.7.14-windows-x64"
         }
     },
     "bin": "yeet.exe",

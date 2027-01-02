@@ -1,5 +1,5 @@
 pkgname=yeet-shelf
-pkgver=0.7.13
+pkgver=0.7.14
 pkgrel=1
 pkgdesc='Native Yoink-style drag-and-drop shelf for Wayland and Windows'
 arch=('x86_64')
@@ -10,7 +10,7 @@ makedepends=('cargo')
 provides=('yeet')
 conflicts=('yeet')
 source=("yeet-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('d6c879ba30fa23c50b624fe72420246283c93a533068a28b3dd972117c7d175b')
+sha256sums=('0ca5447d42cd1a08f5607e5137ecb048b7cabd4378c6d89991f0eba264ada516')
 
 prepare() {
   cd "yeet-$pkgver"

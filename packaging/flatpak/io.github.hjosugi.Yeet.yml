@@ -44,6 +44,6 @@ modules:
     sources:
       - type: git
         url: https://github.com/hjosugi/yeet.git
-        tag: v0.7.13
-        commit: ff568e03c3e7e15ced6107b5d143de72f5ac02aa
+        tag: v0.7.14
+        commit: 5981b4e41d551d6e06d440627b38f461dab1305c
       - cargo-sources.json
