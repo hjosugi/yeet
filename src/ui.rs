@@ -568,32 +568,56 @@ impl Ui {
             services.update_count(ui.model.borrow().items().len());
             *ui.desktop_services.borrow_mut() = Some(services);
         }
-        ui.keep_shelf_on_input();
+        ui.watch_shelf_input();
         ui.apply_drag_watch();
         ui
     }
 
-    // If the user starts working on the shelf between the end of an
-    // external drag and its delayed dismissal, leave it in their hands.
-    fn keep_shelf_on_input(self: &Rc<Self>) {
+    fn watch_shelf_input(self: &Rc<Self>) {
         let input = gtk::EventControllerLegacy::new();
         input.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         input.connect_event(move |_, event| {
             use gdk::EventType;
+            let Some(ui) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if ui.replayed_motion_over_pressed_button(event) {
+                return glib::Propagation::Stop;
+            }
+            // Keep a summoned shelf if the user starts working on it
+            // before the drag's delayed dismissal.
             if matches!(
                 event.event_type(),
                 EventType::ButtonPress
                     | EventType::TouchBegin
                     | EventType::KeyPress
                     | EventType::Scroll
-            ) && let Some(ui) = weak.upgrade()
-            {
+            ) {
                 ui.summoned_by_drag.set(false);
             }
             glib::Propagation::Proceed
         });
         self.shelf.add_controller(input);
+    }
+
+    // During layout GDK can sample the pointer after a physical release
+    // but before GTK handles its queued event. This replay would reset the
+    // click gesture. Real motion, including dragging off to cancel, must pass.
+    fn replayed_motion_over_pressed_button(&self, event: &gdk::Event) -> bool {
+        if event.event_type() != gdk::EventType::MotionNotify
+            || event.time() != gdk::CURRENT_TIME
+            || event
+                .modifier_state()
+                .contains(gdk::ModifierType::BUTTON1_MASK)
+        {
+            return false;
+        }
+        event
+            .position()
+            .and_then(|(x, y)| self.shelf.pick(x, y, gtk::PickFlags::DEFAULT))
+            .and_then(|target| target.ancestor(gtk::Button::static_type()))
+            .is_some_and(|button| button.state_flags().contains(gtk::StateFlags::ACTIVE))
     }
 
     /// Match the live global-drag watch to the setting.

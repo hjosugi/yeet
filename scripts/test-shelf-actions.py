@@ -322,14 +322,15 @@ def check_repeat_remove(home):
         xdo("key", "Home", "ctrl+a", "sleep", "0.3")
         x = rect["X"] + rect["WIDTH"] - 35
         y = rect["Y"] + 87
-        xdo("mousemove", str(x), str(y), "click", "1", "sleep", "0.4")
-        assert rows() == before[1:], "first click missed Remove"
-        # No intervening motion. GTK must target the newly displayed row.
-        xdo("click", "1", "sleep", "0.4")
-        assert rows() == before[2:], "second click missed Remove or changed a pin"
-        assert geometry(window) == rect, "Undo shifted the row controls"
-        xdo("key", "ctrl+z", "sleep", "0.3", "key", "ctrl+z")
-        wait_for("Undo lost order or pins", lambda: rows() == before)
+        # No intervening motion. GTK must target each newly displayed row.
+        xdo("mousemove", str(x), str(y))
+        for removed in range(1, 7):
+            xdo("click", "1")
+            wait_for(f"missed Remove {removed}", lambda: rows() == before[removed:])
+            assert geometry(window) == rect, "Undo shifted the row controls"
+        for removed in reversed(range(6)):
+            xdo("key", "ctrl+z")
+            wait_for("Undo lost order or pins", lambda: rows() == before[removed:])
         assert all(path.read_text() == path.name for path in files)
     finally:
         app.terminate()
@@ -393,6 +394,20 @@ def check_notice_target(home, large=True):
             xdo("click", "1", "sleep", "0.4")
             check_pins([entries[target]["path"]])
             assert geometry(window) == rect, "click shifted the pin"
+        if large:
+            # A layout pass between a fast press and release can inject
+            # motion with no button down. Check *each* click, since two
+            # missed toggles leave the final state looking correct.
+            for i in range(24):
+                xdo("mousedown", "1", "mouseup", "1")
+                pinned = i % 2 == 1
+                wait_for(
+                    f"missed Pin click {i + 1}",
+                    lambda: json.loads(state.read_bytes())[target]["pinned"] == pinned,
+                )
+            # Moving off the button before releasing must still cancel.
+            xdo("mousedown", "1", "mousemove", "0", "0", "sleep", "0.2", "mouseup", "1", "sleep", "0.3")
+            check_pins([entries[target]["path"]])
         xdo("mousemove", "0", "0")
         if not large:
             # After Undo the two rows still fit. If only the first one
